@@ -143,7 +143,8 @@ new_home() {
     # (a [secondary_model] with a default_model of its own, before the models: not the one
     # the effort comes from)
     cfg=$'default_model = "kimi-code/k3"\n\n[thinking]\nenabled = true\n\n[secondary_model]\ndefault_model = "kimi-code/k3-mini"\ndefault_effort = "low"\n\n[providers."managed:kimi-code"]\ntype = "kimi"\nbase_url = "'$base$'"\n\n[providers."managed:kimi-code".oauth]\nstorage = "file"\nkey = "oauth/kimi-code"\n\n[models."kimi-code/k3"]\nprovider = "managed:kimi-code"\nmodel = "k3"\ndisplay_name = "K3"\ndefault_effort = "high"\n'
-    write_text "$h/credentials/kimi-code.json" '{"access_token":"test-token","refresh_token":"x","expires_at":'$(( $(date +%s) + 3600 ))'}'
+    # (with a fraction, as Kimi Code writes it)
+    write_text "$h/credentials/kimi-code.json" '{"access_token":"test-token","refresh_token":"x","expires_at":'$(( $(date +%s) + 3600 ))'.8}'
   fi
   write_text "$h/config.toml" "$cfg"
   (( has_tui )) && write_text "$h/tui.toml" "$tui"
@@ -165,25 +166,28 @@ rec_result() { # $1 = callId, $2 = output, $3 = 1 for an error
   REC+='{"type":"context.append_loop_event","event":{"type":"tool.result","toolCallId":"'$1'","result":{"output":'$REPLY',"note":null'$err'}}}'$'\n'
 }
 rec_effort() { REC+='{"type":"config.update","modelAlias":"kimi-code/k3","thinkingEffort":"'$1'","time":1}'$'\n'; }
-# a turn's boundaries and one model call, as Kimi Code 2.3 logs them
+# a turn's boundaries and one completed model call, as Kimi Code 2.9 logs them
 rec_turn_start() {
   epoch_ms 0
-  REC+='{"turnId":'$1',"queueItemId":"msg_'$1'","type":"agent.turn.started","time":'$REPLY',"kind":"event"}'$'\n'
-  REC+='{"type":"turn.prompt","agentId":"main","promptId":"msg_'$1'","turnId":'$1',"time":'$REPLY'}'$'\n'
+  REC+='{"type":"turn.prompt","agentId":"main","promptId":"msg_'$1'","turnId":'$1',"trigger":"normal","time":'$REPLY'}'$'\n'
 }
 rec_turn_end() {
   epoch_ms 0
-  REC+='{"turnId":'$1',"outcome":"done","type":"agent.turn.ended","time":'$REPLY',"kind":"event"}'$'\n'
   REC+='{"type":"turn.ended","agentId":"main","turnId":'$1',"reason":"completed","time":'$REPLY'}'$'\n'
 }
-rec_request() { # $1 = model, $2 = minutes ago
-  epoch_ms "${2:-0}"
-  REC+='{"type":"llm.request","agentId":"main","kind":"loop","provider":"openai","model":"'$1'","modelAlias":"kimi-code/'$1'","time":'$REPLY'}'$'\n'
-}
-rec_call() { # $1 = minutes ago, $2 = model: a request and its completion
+rec_call() { # $1 = minutes ago, $2 = model, $3 = its alias
   local m=${2:-k3}
-  rec_request "$m" "$1"
-  REC+='{"type":"usage.record","agentId":"main","model":"kimi-code/'$m'","usage":{"inputOther":1,"output":2,"inputCacheRead":3,"inputCacheCreation":0},"usageScope":"turn","time":'$REPLY'}'$'\n'
+  epoch_ms "$1"
+  REC+='{"type":"usage.record","agentId":"main","model":"'${3:-kimi-code/$m}'","usage":{"inputOther":1,"output":2,"inputCacheRead":3,"inputCacheCreation":0},"usageScope":"turn","time":'$REPLY'}'$'\n'
+}
+# Kimi Code 2.3 also logged each request, with the upstream model id, and agent.turn.* events
+rec_request() { # $1 = model, $2 = minutes ago, $3 = its alias
+  epoch_ms "${2:-0}"
+  REC+='{"type":"llm.request","agentId":"main","kind":"loop","provider":"openai","model":"'$1'","modelAlias":"'${3:-kimi-code/$1}'","time":'$REPLY'}'$'\n'
+}
+rec_agent_turn() { # $1 = started or ended, $2 = turn id
+  epoch_ms 0
+  REC+='{"turnId":'$2',"queueItemId":"msg_'$2'","type":"agent.turn.'$1'","time":'$REPLY',"kind":"event"}'$'\n'
 }
 rec_switch() { # /model while idle
   epoch_ms 0
@@ -403,6 +407,22 @@ run_script "$REPO/install.sh" --kimi-home "$Sn" "${INSTALL_ARGS[@]}"
 wait_until file_has "$Sn/cache/statusline/quota" $'\tq\t5\t' >/dev/null
 IFS=$'\t' read -r -a f < "$Sn/cache/statusline/quota"
 [[ ${#f[@]} -ge 6 && ${f[0]} == $(( f[5] + 5 )) ]]; check 'a window that resets before the next fetch: fetched again 5 s after the reset' $? "${f[*]}"
+# the report's older fields only (limits, usage), as the server sent it before
+new_home 'older report' base="http://127.0.0.1:$PORT/legacy/coding/v1" tui=; Lg=$REPLY
+run_script "$REPO/install.sh" --kimi-home "$Lg" "${INSTALL_ARGS[@]}"
+wait_until file_has "$Lg/cache/statusline/quota" $'\tq\t5\t[0-9]+\t52\t[0-9]+\t-\n'; check 'a report with only the older fields' $? "$(cat "$Lg/cache/statusline/quota")"
+# "usages" only, as Kimi Code's /usage reads it, with a monthly limit
+new_home 'usages only' base="http://127.0.0.1:$PORT/usages/coding/v1" tui=; Us=$REPLY
+run_script "$REPO/install.sh" --kimi-home "$Us" "${INSTALL_ARGS[@]}"
+wait_until file_has "$Us/cache/statusline/quota" $'\tq\t5\t[0-9]+\t52\t[0-9]+\t12\n'; check 'a report with only "usages", a monthly limit too' $? "$(cat "$Us/cache/statusline/quota")"
+render "$Us"
+re="$G_QUOTA 5h 5% $DOT [^ ]+ $DOT 7d 52% $DOT [A-Z][a-z]{2} [0-9]{2}:[0-9]{2} $DOT mo 12%"
+[[ $TEXT =~ $re ]]; check '... shows the month after the week' $? "$TEXT"
+# an expired token (its expiry with a fraction, as Kimi Code writes it): not sent
+new_home 'expired token' base="http://127.0.0.1:$PORT/coding/v1" tui=; Ex=$REPLY
+write_text "$Ex/credentials/kimi-code.json" '{"access_token":"test-token","refresh_token":"x","expires_at":'$(( $(date +%s) - 60 ))'.8}'
+run_script "$REPO/install.sh" --kimi-home "$Ex" "${INSTALL_ARGS[@]}"
+wait_until file_has "$Ex/cache/statusline/quota" $'\t\\?\n$'; check 'an expired token is not used: no fetch until Kimi Code renews it' $? "$(cat "$Ex/cache/statusline/quota")"
 
 # also: a jq in a folder with a non-ASCII name (its path goes into jq-path.txt)
 jq_copy=
@@ -444,6 +464,7 @@ epoch_ms 30; write_text "$csdir/state.json" '{"createdAt":'$REPLY'}'
 cmain="$csdir/agents/main/wire.jsonl"
 cstate="$A/cache/statusline/$csid.state"
 REC='{"type":"metadata","protocol_version":"1.5","created_at":'$REPLY'}'$'\n'
+REC+='{"type":"profile.bind","agentId":"main","modelAlias":"kimi-code/k3","profileName":"agent","thinkingEffort":"high","systemPrompt":"x","time":'$REPLY'}'$'\n'
 rec_turn_start 0; rec_call 10.2; rec_turn_end 0
 write_text "$cmain" "$REC"
 cache_end() { REPLY="$ESC[${2:-34}m$G_CACHE $1$ESC[0m"; }   # $1 = text, $2 = color
@@ -465,11 +486,11 @@ render "$A" sid=$csid
 k_pattern 1 k3; wait_until file_has "$cstate" "$REPLY" >/dev/null
 render "$A" sid=$csid
 file_has "$cstate" $'(^|\n)K\t[0-9]+\t1\t' && [[ $TEXT != *"$G_CACHE"* ]]; check '... and while the turn runs' $? "$TEXT / $(cat "$cstate")"
-REC=; rec_request kimi-for-coding; rec_turn_end 1; add_text "$cmain" "$REC"   # stopped before it completed
-cache_end cold 33; want=$REPLY
-render_until "$A" $csid raw_ends_with "$want"; r=$?
-k_pattern 0 k3 kimi-code/kimi-for-coding
-(( r == 0 )) && file_has "$cstate" "$REPLY"; check 'a request to another model that never completed: "cold", not that model'"'"'s time' $? "$TEXT / $(cat "$cstate")"
+REC=; rec_turn_end 1; add_text "$cmain" "$REC"   # stopped (Esc) before the model answered: nothing new cached
+blue_end() { local re=$ESC'\[34m'$G_CACHE' [0-9]+m'$ESC'\[0m$'; [[ $RAW =~ $re ]]; }
+render_until "$A" $csid blue_end; r=$?
+k_pattern 0 k3
+(( r == 0 )) && file_has "$cstate" "$REPLY"; check '... and after it, the countdown from the last call again' $? "$TEXT / $(cat "$cstate")"
 
 REC=; rec_turn_start 2; rec_call 28; rec_turn_end 2; add_text "$cmain" "$REC"   # (an older call, to get near the end)
 cache_end 2m 33; want=$REPLY
@@ -487,22 +508,66 @@ k_pattern 1 k3; wait_until file_has "$cstate" "$REPLY" >/dev/null
 render "$A" sid=$csid
 cache_end cold 33; raw_ends_with "$REPLY"; check 'expired: "cold", even during a turn' $? "$TEXT"
 
-REC=; rec_call 1 unknown-model; rec_turn_end 3; add_text "$cmain" "$REC"
+REC=; rec_turn_end 3; rec_switch unknown-model; rec_turn_start 4; rec_call 1 unknown-model; rec_turn_end 4; add_text "$cmain" "$REC"
 render "$A" sid=$csid
 k_pattern 0 unknown-model; wait_until file_has "$cstate" "$REPLY" >/dev/null
 render "$A" sid=$csid
 [[ $CODE == 0 && -n $TEXT && $TEXT != *"$G_CACHE"* ]]; check 'no rule for the model: no countdown' $? "$TEXT"
 
+# Kimi Code 2.3's logs: each request names the upstream model (used even for an alias that
+# doesn't end in it), and agent.turn.* events come next to turn.*
+osid=session_kimi23
+osdir="$A/sessions/wd_test_000000000000/$osid"
+omain="$osdir/agents/main/wire.jsonl"
+ostate="$A/cache/statusline/$osid.state"
+epoch_ms 30; write_text "$osdir/state.json" '{"createdAt":'$REPLY'}'
+REC=; rec_agent_turn started 0; rec_turn_start 0; rec_request k3 10.2 my/fast; rec_call 10.2 k3 my/fast
+rec_agent_turn ended 0; rec_turn_end 0; write_text "$omain" "$REC"
+cache_end 20m; want=$REPLY
+render_until "$A" $osid raw_ends_with "$want"; check "Kimi Code 2.3's logs: the model from the request, whatever its alias" $? "$TEXT / $(cat "$ostate")"
+REC=; rec_agent_turn started 1; rec_turn_start 1; rec_request kimi-for-coding
+rec_agent_turn ended 1; rec_turn_end 1; add_text "$omain" "$REC"   # stopped before it completed
+cache_end cold 33; want=$REPLY
+render_until "$A" $osid raw_ends_with "$want"; check '... and a request to another model that never completed: "cold", not that model'"'"'s time' $? "$TEXT / $(cat "$ostate")"
+
+# swarm and tower mode (/swarm, /tower): badges after the permission mode, from the log
+rec_mode() { # $1 = type, $2 = more fields ("" or like ,"trigger":"command"), $3 = agent
+  epoch_ms 0
+  REC+='{"type":"'$1'","agentId":"'${3:-main}'"'$2',"time":'$REPLY'}'$'\n'
+}
+text_starts() { [[ $TEXT == "$1"* ]]; }
+REC=; rec_mode swarm_mode.enter ',"trigger":"command"'; add_text "$cmain" "$REC"
+render_until "$A" $csid text_starts 'Ask When Needed swarm | '
+[[ $RAW == "$ESC[1;93mAsk When Needed$ESC[0m $ESC[1;36mswarm$ESC[0m"* ]]; check 'swarm mode: "swarm" after the permission mode' $? "$TEXT / $(cat "$cstate")"
+REC=; rec_mode tower_mode.enter ',"sessionId":"'$csid'"'; rec_mode swarm_mode.exit
+rec_mode swarm_mode.enter ',"trigger":"tool"'; rec_mode swarm_mode.enter ',"trigger":"command"' agent-1; add_text "$cmain" "$REC"
+render_until "$A" $csid text_starts 'Ask When Needed tower | '; check '... "tower" in tower mode; swarm gone when it ends, not turned on by the model or a sub-agent' $? "$TEXT / $(cat "$cstate")"
+render "$A" sid=$csid plan=true
+text_starts 'Ask When Needed plan tower | '; check '... and after "plan"' $? "$TEXT"
+# a state written by 0.3.0 (no M line): the logs are read again, so a mode turned on before
+# the update still shows, also in a session that is idle (the state newer than its logs, as
+# in these upgrade checks)
+no_scan() { [[ ! -e $A/cache/statusline/$csid.scan.lock ]]; }
+wait_until no_scan
+text_of "$cstate"; write_text "$cstate" "$(printf '%s' "$T" | grep -v $'^M\t')"$'\n'
+backdate 5M "$cmain"
+render "$A" sid=$csid
+wait_until file_has "$cstate" $'(^|\n)M\t0\t1(\n|$)'; check 'a state from 0.3.0 is rebuilt from the whole log' $? "$(cat "$cstate")"
+REC=; rec_mode tower_mode.exit; add_text "$cmain" "$REC"
+render_until "$A" $csid text_starts 'Ask When Needed | '; check '... and no badge once tower mode is off' $? "$TEXT / $(cat "$cstate")"
+
 # a state written by v0.1.0 (no K line, everything already read): the logs are read again
 size=$(stat -f %z "$cmain")
+wait_until no_scan
 write_text "$cstate" $'3\t4\tmax\nF\t'"$cmain"$'\t'"$size"$'\n'
-backdate 5M "$cstate"
+backdate 5M "$cmain"
 render "$A" sid=$csid
 k_pattern 0 unknown-model; kp=$REPLY
 v010() { starts_with "$cstate" $'0\t0\thigh\n' && file_has "$cstate" "$kp"; }
 wait_until v010; check 'a state from v0.1.0 is rebuilt from the whole log' $? "$(cat "$cstate")"
+wait_until no_scan
 write_text "$cstate" $'0\t0\thigh\nK\t1\t0\tk3\nF\t'"$cmain"$'\t'"$size"$'\n'
-backdate 5M "$cstate"
+backdate 5M "$cmain"
 render "$A" sid=$csid
 wait_until file_has "$cstate" "$kp"; check '... and so is one with a K line it cannot read' $? "$(cat "$cstate")"
 

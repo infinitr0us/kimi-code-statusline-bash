@@ -20,21 +20,21 @@ It is one bash script, the same on both systems: on Windows it runs on the bash 
 
 | Part | Shows | Details |
 |---|---|---|
-| Permission mode | `Always Ask`, `Ask When Needed` or `Never Ask`, plus `plan` in plan mode | Kimi Code's own names for its modes, in green, yellow and red: the more that runs without asking, the warmer the color. |
+| Permission mode | `Always Ask`, `Ask When Needed` or `Never Ask`, plus `plan`, `swarm` and `tower` in those modes | Kimi Code's own names for its modes, in green, yellow and red: the more that runs without asking, the warmer the color. Swarm and tower mode (`/swarm`, `/tower`) come from the session's log, a second or so after you switch them. |
 | Model | model and thinking effort | The effort comes from the session's log (the one really in use), or from `config.toml` until the session has one. |
 | Folder | working folder | `~` stands for your user folder; long paths keep their last three folders. |
 | Git | current branch | Hidden outside a git repository. |
-| Quota | 5-hour and 7-day use of your Kimi Code plan: the time left until the 5-hour window resets, and the day and time the week resets | Green below 60%, yellow below 85%, red above. Refreshed every 5 minutes in the background (and right after a window resets) and greyed out when the last refresh is over 15 minutes old. Hidden if you use Kimi Code without a Kimi Code plan. |
+| Quota | 5-hour and 7-day use of your Kimi Code plan: the time left until the 5-hour window resets, and the day and time the week resets; then the month's use (`mo`), if your plan has a monthly limit | The same numbers as Kimi Code's `/usage`. Green below 60%, yellow below 85%, red above. Refreshed every 5 minutes in the background (and right after a window resets) and greyed out when the last refresh is over 15 minutes old. Hidden if you use Kimi Code without a Kimi Code plan. |
 | Session | time since the session started, lines added and removed | Counts the Edit and Write tool calls that succeeded, sub-agents included, as a line diff. |
 | Prompt cache | between turns, the minutes until the server drops the session's prompt cache | After each model call, Kimi Code's server keeps the conversation cached for a while: by Kimi Code's own estimate, which it also uses for its "cache expired" prompt, currently 30 minutes for K3 and K3.1 Pro and 60 for Kimi for Coding. Blue, yellow in the last 5 minutes, then `cold`: the next message has the whole conversation read again, which is slower and costs more of your quota. Also `cold` right after you switch to another model, which has no cache of this conversation. Hidden while a turn runs (every model call refreshes the cache) unless the cache has expired anyway, and for models Kimi Code has no estimate for. |
 
-Context use is left out because Kimi Code's second footer line already shows it. Kimi Code shows a status line command's output instead of its own first footer line, so that line's goal and running-task badges (Kimi Code 2.3) don't appear; Kimi Code doesn't pass them to the command.
+Context use is left out because Kimi Code's second footer line already shows it. Kimi Code shows a status line command's output instead of its own first footer line, so that line's badges for a goal, running tasks and a remote environment (Kimi Code 2.3 and later) don't appear; Kimi Code doesn't pass them to the command.
 
 ## Requirements
 
 **Windows**
 
-- Windows 10 or 11 with [Kimi Code](https://www.kimi.com/code). Tested with Kimi Code 2.2.0, 2.3.1 and 2.3.2.
+- Windows 10 or 11 with [Kimi Code](https://www.kimi.com/code). Tested with Kimi Code 2.2.0, 2.3.1, 2.3.2 and 2.9.1.
 - [Git for Windows](https://git-scm.com/download/win), for its bash 5: `winget install Git.Git`
 - [jq](https://jqlang.org), for the quota, thinking effort, changed lines and cache countdown: `winget install jqlang.jq`. Without it, those parts stay empty.
 

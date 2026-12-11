@@ -88,8 +88,9 @@ function Get-Command-From-Tui([string]$KimiHome) {
 }
 
 # One status line run as Kimi Code does it: Node hands `cmd.exe /d /s /c <command>` the
-# command in double quotes when it has a space, and the snapshot comes on stdin.
-function Invoke-Render([string]$KimiHome, [string]$Mode = 'yolo', [string]$Cwd = $HOME, [string]$Sid = $null, [bool]$Plan = $false, [string]$Branch = 'main') {
+# command in double quotes when it has a space (Kimi Code 2.10 and later: always, verbatim;
+# -Quoted), and the snapshot comes on stdin.
+function Invoke-Render([string]$KimiHome, [string]$Mode = 'yolo', [string]$Cwd = $HOME, [string]$Sid = $null, [bool]$Plan = $false, [string]$Branch = 'main', [switch]$Quoted) {
     $command = Get-Command-From-Tui $KimiHome
     if (-not $command) { throw "no status line command in $KimiHome\tui.toml" }
     $snap = [ordered]@{
@@ -98,7 +99,7 @@ function Invoke-Render([string]$KimiHome, [string]$Mode = 'yolo', [string]$Cwd =
     }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $env:ComSpec
-    $psi.Arguments = '/d /s /c ' + $(if ($command -match '\s') { '"' + $command + '"' } else { $command })
+    $psi.Arguments = '/d /s /c ' + $(if ($Quoted -or $command -match '\s') { '"' + $command + '"' } else { $command })
     $psi.UseShellExecute = $false
     $psi.RedirectStandardInput = $true
     $psi.RedirectStandardOutput = $true
@@ -125,7 +126,8 @@ function New-KimiHome([string]$Name, [string]$BaseUrl = 'http://127.0.0.1:9/codi
     } else {
         $cfg = "default_model = `"kimi-code/k3`"`n`n[thinking]`nenabled = true`n`n[secondary_model]`ndefault_model = `"kimi-code/k3-mini`"`ndefault_effort = `"low`"`n`n[providers.`"managed:kimi-code`"]`ntype = `"kimi`"`nbase_url = `"$BaseUrl`"`n`n[providers.`"managed:kimi-code`".oauth]`nstorage = `"file`"`nkey = `"oauth/kimi-code`"`n`n[models.`"kimi-code/k3`"]`nprovider = `"managed:kimi-code`"`nmodel = `"k3`"`ndisplay_name = `"K3`"`ndefault_effort = `"high`"`n"
         $exp = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 3600
-        Write-Text (Join-Path $h 'credentials\kimi-code.json') ('{"access_token":"test-token","refresh_token":"x","expires_at":' + $exp + '}')
+        # (with a fraction, as Kimi Code writes it)
+        Write-Text (Join-Path $h 'credentials\kimi-code.json') ('{"access_token":"test-token","refresh_token":"x","expires_at":' + $exp + '.8}')
     }
     Write-Text (Join-Path $h 'config.toml') $cfg
     if ($null -ne $Tui) { Write-Text (Join-Path $h 'tui.toml') $Tui }
@@ -145,21 +147,19 @@ function Tool-Result([string]$Id, [string]$Output, [bool]$IsError = $false) {
     Get-Record ([ordered]@{ type = 'context.append_loop_event'; event = [ordered]@{ type = 'tool.result'; toolCallId = $Id; result = $r } })
 }
 function Effort-Record([string]$Effort) { Get-Record ([ordered]@{ type = 'config.update'; modelAlias = 'kimi-code/k3'; thinkingEffort = $Effort; time = 1 }) }
-# a turn's boundaries and one model call, as Kimi Code 2.3 logs them
+# a turn's boundaries and one completed model call, as Kimi Code 2.9 logs them
 function Turn-Start([int]$Id) {
-    (Get-Record ([ordered]@{ turnId = $Id; queueItemId = "msg_$Id"; type = 'agent.turn.started'; time = (Get-EpochMs); kind = 'event' })) +
-    (Get-Record ([ordered]@{ type = 'turn.prompt'; agentId = 'main'; promptId = "msg_$Id"; turnId = $Id; time = (Get-EpochMs) }))
+    Get-Record ([ordered]@{ type = 'turn.prompt'; agentId = 'main'; promptId = "msg_$Id"; turnId = $Id; trigger = 'normal'; time = (Get-EpochMs) })
 }
 function Turn-End([int]$Id) {
-    (Get-Record ([ordered]@{ turnId = $Id; outcome = 'done'; type = 'agent.turn.ended'; time = (Get-EpochMs); kind = 'event' })) +
-    (Get-Record ([ordered]@{ type = 'turn.ended'; agentId = 'main'; turnId = $Id; reason = 'completed'; time = (Get-EpochMs) }))
+    Get-Record ([ordered]@{ type = 'turn.ended'; agentId = 'main'; turnId = $Id; reason = 'completed'; time = (Get-EpochMs) })
 }
-function Model-Request([string]$Model, [double]$MinutesAgo = 0) {
-    Get-Record ([ordered]@{ type = 'llm.request'; agentId = 'main'; kind = 'loop'; provider = 'openai'; model = $Model; modelAlias = "kimi-code/$Model"; time = (Get-EpochMs $MinutesAgo) })
+function Model-Call([double]$MinutesAgo, [string]$Model = 'k3', [string]$Alias = "kimi-code/$Model") {
+    Get-Record ([ordered]@{ type = 'usage.record'; agentId = 'main'; model = $Alias; usage = [ordered]@{ inputOther = 1; output = 2; inputCacheRead = 3; inputCacheCreation = 0 }; usageScope = 'turn'; time = (Get-EpochMs $MinutesAgo) })
 }
-function Model-Call([double]$MinutesAgo, [string]$Model = 'k3') {   # a request and its completion
-    (Model-Request $Model $MinutesAgo) +
-    (Get-Record ([ordered]@{ type = 'usage.record'; agentId = 'main'; model = "kimi-code/$Model"; usage = [ordered]@{ inputOther = 1; output = 2; inputCacheRead = 3; inputCacheCreation = 0 }; usageScope = 'turn'; time = (Get-EpochMs $MinutesAgo) }))
+# Kimi Code 2.3 also logged each request, with the upstream model id, and agent.turn.* events
+function Model-Request([string]$Model, [double]$MinutesAgo = 0, [string]$Alias = "kimi-code/$Model") {
+    Get-Record ([ordered]@{ type = 'llm.request'; agentId = 'main'; kind = 'loop'; provider = 'openai'; model = $Model; modelAlias = $Alias; time = (Get-EpochMs $MinutesAgo) })
 }
 function Model-Switch([string]$Model) {   # /model while idle
     Get-Record ([ordered]@{ type = 'config.update'; modelAlias = "kimi-code/$Model"; thinkingEffort = 'high'; time = (Get-EpochMs) })
@@ -250,6 +250,11 @@ try {
     $o = Invoke-Render $A -Cwd 'D:\a\b\c\d\e' -Branch $null
     Check 'long path keeps the last 3 folders' ($o.Text.Contains("$($G.dir) $($G.ellipsis)/c/d/e")) $o.Text
     Check 'no branch, no git part' (-not $o.Text.Contains($G.git)) $o.Text
+    # Kimi Code 2.10 quotes every command, also one without spaces
+    $Q = New-KimiHome 'quoted' -Tui ''
+    Invoke-Script (Join-Path $Repo 'install.ps1') @('-KimiHome', $Q) | Out-Null
+    $o = Invoke-Render $Q -Quoted
+    Check 'the command in quotes, as Kimi Code 2.10 runs it' ($o.Code -eq 0 -and $o.Text.StartsWith('Ask When Needed | ')) "$($o.Code) $($o.Text)"
 
     # ----------------------------------------------------------------- session ---
     Write-Host 'session'
@@ -333,6 +338,21 @@ try {
         Wait-Until { (Read-Text "$Sn\cache\statusline\quota") -match "`tq`t5`t" } | Out-Null
         $f = (Read-Text "$Sn\cache\statusline\quota").Split("`t")
         Check 'a window that resets before the next fetch: fetched again 5 s after the reset' ($f.Count -ge 6 -and [long]$f[0] -eq [long]$f[5] + 5) (Read-Text "$Sn\cache\statusline\quota")
+        # the report's older fields only (limits, usage), as the server sent it before
+        $Lg = New-KimiHome 'older report' -BaseUrl "http://127.0.0.1:$Port/legacy/coding/v1" -Tui ''
+        Invoke-Script (Join-Path $Repo 'install.ps1') @('-KimiHome', $Lg) | Out-Null
+        Check 'a report with only the older fields' (Wait-Until { (Read-Text "$Lg\cache\statusline\quota") -match "`tq`t5`t\d+`t52`t\d+`t-`n" }) (Read-Text "$Lg\cache\statusline\quota")
+        # "usages" only, as Kimi Code's /usage reads it, with a monthly limit
+        $Us = New-KimiHome 'usages only' -BaseUrl "http://127.0.0.1:$Port/usages/coding/v1" -Tui ''
+        Invoke-Script (Join-Path $Repo 'install.ps1') @('-KimiHome', $Us) | Out-Null
+        Check 'a report with only "usages", a monthly limit too' (Wait-Until { (Read-Text "$Us\cache\statusline\quota") -match "`tq`t5`t\d+`t52`t\d+`t12`n" }) (Read-Text "$Us\cache\statusline\quota")
+        $o = Invoke-Render $Us
+        Check '... shows the month after the week' ($o.Text -match ([regex]::Escape("$($G.quota) 5h 5% $($G.dot) ") + '\S+' + [regex]::Escape(" $($G.dot) 7d 52% $($G.dot) ") + '[A-Z][a-z]{2} \d\d:\d\d' + [regex]::Escape(" $($G.dot) mo 12%"))) $o.Text
+        # an expired token (its expiry with a fraction, as Kimi Code writes it): not sent
+        $Ex = New-KimiHome 'expired token' -BaseUrl $BaseUrl -Tui ''
+        Write-Text (Join-Path $Ex 'credentials\kimi-code.json') ('{"access_token":"test-token","refresh_token":"x","expires_at":' + ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 60) + '.8}')
+        Invoke-Script (Join-Path $Repo 'install.ps1') @('-KimiHome', $Ex) | Out-Null
+        Check 'an expired token is not used: no fetch until Kimi Code renews it' (Wait-Until { (Read-Text "$Ex\cache\statusline\quota") -match "`t\?`n$" }) (Read-Text "$Ex\cache\statusline\quota")
     } else { Skip 'quota fetch' 'no Python for the mock server' }
     # also: a jq in a folder with a non-ASCII name (its path goes into jq-path.txt, as UTF-8)
     $jqCopy = $null
@@ -376,6 +396,7 @@ try {
     $cmain = "$csdir\agents\main\wire.jsonl"
     $cstate = Join-Path $A "cache\statusline\$csid.state"
     Write-Text $cmain ((Get-Record ([ordered]@{ type = 'metadata'; protocol_version = '1.5'; created_at = (Get-EpochMs 30) })) +
+        (Get-Record ([ordered]@{ type = 'profile.bind'; agentId = 'main'; modelAlias = 'kimi-code/k3'; profileName = 'agent'; thinkingEffort = 'high'; systemPrompt = 'x'; time = (Get-EpochMs 30) })) +
         (Turn-Start 0) + (Model-Call 10.2) + (Turn-End 0))
     # K line: last model call (epoch, model, alias), in a turn, the alias selected now, and
     # the last request (alias, model)
@@ -404,10 +425,10 @@ try {
     Wait-Until { (Read-Text $cstate) -match (Get-KPattern 1 'k3') } | Out-Null
     $o = Invoke-Render $A -Sid $csid
     Check '... and while the turn runs' ((Read-Text $cstate) -match "(?m)^K`t\d+`t1`t" -and -not $o.Text.Contains($G.cache)) "$($o.Text) / $(Read-Text $cstate)"
-    Add-Text $cmain ((Model-Request 'kimi-for-coding') + (Turn-End 1))   # stopped before it completed
-    $want = & $cacheEnd 'cold' 33
-    $o = Wait-Render $A $csid { param($o) $o.Raw.EndsWith($want) }
-    Check "a request to another model that never completed: `"cold`", not that model's time" ($o.Raw.EndsWith($want) -and (Read-Text $cstate) -match (Get-KPattern 0 'k3' 'kimi-code/kimi-for-coding')) "$($o.Text) / $(Read-Text $cstate)"
+    Add-Text $cmain (Turn-End 1)   # stopped (Esc) before the model answered: nothing new cached
+    $blueEnd = [regex]::Escape("$Esc[34m$($G.cache) ") + '\d+m' + [regex]::Escape("$Esc[0m") + '$'
+    $o = Wait-Render $A $csid { param($o) $o.Raw -match $blueEnd }
+    Check '... and after it, the countdown from the last call again' ($o.Raw -match $blueEnd -and (Read-Text $cstate) -match (Get-KPattern 0 'k3')) "$($o.Text) / $(Read-Text $cstate)"
 
     Add-Text $cmain ((Turn-Start 2) + (Model-Call 28) + (Turn-End 2))   # (an older call, to get near the end)
     $want = & $cacheEnd '2m' 33
@@ -426,21 +447,71 @@ try {
     $o = Invoke-Render $A -Sid $csid
     Check 'expired: "cold", even during a turn' ($o.Raw.EndsWith((& $cacheEnd 'cold' 33))) $o.Text
 
-    Add-Text $cmain ((Model-Call 1 'unknown-model') + (Turn-End 3))
+    Add-Text $cmain ((Turn-End 3) + (Model-Switch 'unknown-model') + (Turn-Start 4) + (Model-Call 1 'unknown-model') + (Turn-End 4))
     Invoke-Render $A -Sid $csid | Out-Null
     Wait-Until { (Read-Text $cstate) -match (Get-KPattern 0 'unknown-model') } | Out-Null
     $o = Invoke-Render $A -Sid $csid
     Check 'no rule for the model: no countdown' ($o.Code -eq 0 -and $o.Text -and -not $o.Text.Contains($G.cache)) $o.Text
 
+    # Kimi Code 2.3's logs: each request names the upstream model (used even for an alias
+    # that doesn't end in it), and agent.turn.* events come next to turn.*
+    $osid = 'session_kimi23'
+    $osdir = Join-Path $A "sessions\wd_test_000000000000\$osid"
+    $omain = "$osdir\agents\main\wire.jsonl"
+    $ostate = Join-Path $A "cache\statusline\$osid.state"
+    $agentTurn = { param([string]$Type, [int]$Id) Get-Record ([ordered]@{ turnId = $Id; queueItemId = "msg_$Id"; type = $Type; time = (Get-EpochMs); kind = 'event' }) }
+    Write-Text "$osdir\state.json" ('{"createdAt":' + (Get-EpochMs 30) + '}')
+    Write-Text $omain ((& $agentTurn 'agent.turn.started' 0) + (Turn-Start 0) + (Model-Request 'k3' 10.2 'my/fast') +
+        (Model-Call 10.2 'k3' 'my/fast') + (& $agentTurn 'agent.turn.ended' 0) + (Turn-End 0))
+    $want = & $cacheEnd '20m'
+    $o = Wait-Render $A $osid { param($o) $o.Raw.EndsWith($want) }
+    Check "Kimi Code 2.3's logs: the model from the request, whatever its alias" ($o.Raw.EndsWith($want)) "$($o.Text) / $(Read-Text $ostate)"
+    Add-Text $omain ((& $agentTurn 'agent.turn.started' 1) + (Turn-Start 1) + (Model-Request 'kimi-for-coding') +
+        (& $agentTurn 'agent.turn.ended' 1) + (Turn-End 1))   # stopped before it completed
+    $want = & $cacheEnd 'cold' 33
+    $o = Wait-Render $A $osid { param($o) $o.Raw.EndsWith($want) }
+    Check "... and a request to another model that never completed: `"cold`", not that model's time" ($o.Raw.EndsWith($want)) "$($o.Text) / $(Read-Text $ostate)"
+
+    # swarm and tower mode (/swarm, /tower): badges after the permission mode, from the log
+    function Mode-Record([string]$Type, [hashtable]$More = @{}) {
+        $r = [ordered]@{ type = $Type; agentId = 'main' }
+        foreach ($k in $More.Keys) { $r[$k] = $More[$k] }
+        $r.time = Get-EpochMs
+        Get-Record $r
+    }
+    Add-Text $cmain (Mode-Record 'swarm_mode.enter' @{ trigger = 'command' })
+    $o = Wait-Render $A $csid { param($o) $o.Text.StartsWith('Ask When Needed swarm | ') }
+    Check 'swarm mode: "swarm" after the permission mode' ($o.Raw.StartsWith("$Esc[1;93mAsk When Needed$Esc[0m $Esc[1;36mswarm$Esc[0m")) "$($o.Text) / $(Read-Text $cstate)"
+    Add-Text $cmain ((Mode-Record 'tower_mode.enter' @{ sessionId = $csid }) + (Mode-Record 'swarm_mode.exit') +
+        (Mode-Record 'swarm_mode.enter' @{ trigger = 'tool' }) + (Mode-Record 'swarm_mode.enter' @{ agentId = 'agent-1'; trigger = 'command' }))
+    $o = Wait-Render $A $csid { param($o) $o.Text.StartsWith('Ask When Needed tower | ') }
+    Check '... "tower" in tower mode; swarm gone when it ends, not turned on by the model or a sub-agent' ($o.Text.StartsWith('Ask When Needed tower | ')) "$($o.Text) / $(Read-Text $cstate)"
+    $o = Invoke-Render $A -Sid $csid -Plan $true
+    Check '... and after "plan"' ($o.Text.StartsWith('Ask When Needed plan tower | ')) $o.Text
+    # a state written by 0.3.0 (no M line): the logs are read again, so a mode turned on
+    # before the update still shows, also in a session that is idle (the state newer than
+    # its logs, as in these upgrade checks)
+    $clock = "$A\cache\statusline\$csid.scan.lock"
+    Wait-Until { -not (Test-Path -LiteralPath $clock) } | Out-Null
+    Write-Text $cstate ((Read-Text $cstate) -replace "(?m)^M`t[^`n]*`n", '')
+    (Get-Item -LiteralPath $cmain).LastWriteTime = (Get-Date).AddMinutes(-5)
+    Invoke-Render $A -Sid $csid | Out-Null
+    Check 'a state from 0.3.0 is rebuilt from the whole log' (Wait-Until { (Read-Text $cstate) -match "(?m)^M`t0`t1$" }) (Read-Text $cstate)
+    Add-Text $cmain (Mode-Record 'tower_mode.exit')
+    $o = Wait-Render $A $csid { param($o) $o.Text.StartsWith('Ask When Needed | ') }
+    Check '... and no badge once tower mode is off' ($o.Text.StartsWith('Ask When Needed | ')) "$($o.Text) / $(Read-Text $cstate)"
+
     # a state written by v0.1.0 (no K line, everything already read): the logs are read again
     $size = (Get-Item -LiteralPath $cmain).Length
+    Wait-Until { -not (Test-Path -LiteralPath $clock) } | Out-Null
     Write-Text $cstate ("3`t4`tmax`nF`t" + (ConvertTo-MsysPath $cmain) + "`t$size`n")
-    (Get-Item -LiteralPath $cstate).LastWriteTime = (Get-Date).AddMinutes(-5)
+    (Get-Item -LiteralPath $cmain).LastWriteTime = (Get-Date).AddMinutes(-5)
     Invoke-Render $A -Sid $csid | Out-Null
     Check 'a state from v0.1.0 is rebuilt from the whole log' (Wait-Until { (Read-Text $cstate) -match "^0`t0`thigh`n" -and (Read-Text $cstate) -match (Get-KPattern 0 'unknown-model') }) (Read-Text $cstate)
     $size =(Get-Item -LiteralPath $cmain).Length
+    Wait-Until { -not (Test-Path -LiteralPath $clock) } | Out-Null
     Write-Text $cstate ("0`t0`thigh`nK`t1`t0`tk3`nF`t" + (ConvertTo-MsysPath $cmain) + "`t$size`n")
-    (Get-Item -LiteralPath $cstate).LastWriteTime = (Get-Date).AddMinutes(-5)
+    (Get-Item -LiteralPath $cmain).LastWriteTime = (Get-Date).AddMinutes(-5)
     Invoke-Render $A -Sid $csid | Out-Null
     Check '... and so is one with a K line it cannot read' (Wait-Until { (Read-Text $cstate) -match (Get-KPattern 0 'unknown-model') }) (Read-Text $cstate)
 

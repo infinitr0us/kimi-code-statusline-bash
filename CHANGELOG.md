@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.1] - 2026-12-11
+
+- `swarm` and `tower` after the permission mode in swarm and tower mode (`/swarm`, `/tower`), as Kimi Code's own footer shows them. Kimi Code doesn't pass these modes to the command, so they come from the session's log. Session caches written by 0.3.0 or earlier are rebuilt from the whole log at the first redraw after the update, also in a session sitting idle, so a mode turned on before the update shows too.
+- Tested with Kimi Code 2.9.1, which runs the status line as 2.3 did. Kimi Code 2.10 on Windows hands the command to `cmd.exe` in quotes even without a space in it; the command the installer writes works either way.
+- The quota now comes from the part of the usage report that Kimi Code's own `/usage` reads (`usages`), so the two always show the same numbers. The older fields the server still sends next to it are used only for a window missing there.
+- Fixed: a plan's monthly limit was never shown (the report names it `limit_month_total`). It appears as `mo 12%` after the week.
+- Fixed: Kimi Code writes the login token's expiry with a fraction of a second, which the expiry check didn't read, so an expired token was still sent (and refused) once a minute while Kimi Code sat idle. The fetch now waits for Kimi Code to renew it, as intended.
+- Kimi Code no longer logs each model request, only the completed calls. The prompt-cache countdown already worked from those; the model selected at the start of a session now also comes from the log, and the tests use Kimi Code 2.9's log format, with Kimi Code 2.3's kept as a separate case.
+
 ## [0.3.0] - 2026-10-26
 
 - macOS support. The same `statusline.sh` now also runs on macOS's own bash 3.2 (no associative arrays, `mapfile`, `EPOCHSECONDS` or `printf %T` there) with BSD `stat`, `touch`, `date` and `wc`, so on macOS it needs nothing beyond what the system has (jq is built into macOS 15 and later). Kimi Code on macOS runs the command through `sh -c`; renders take about 10 ms. Tested with Kimi Code 2.3.2 on macOS 27.

@@ -4,8 +4,9 @@
 #    Ask When Needed | 󰚩 K3 · max | 󰉋 ~/Desktop | 󰊢 main | 󰪞 5h 5% · 3h41m · 7d 1% · Mon 07:00 | 󱦻 1h23m +120/-45 |  24m
 # (no context segment: the TUI's second footer line already shows context usage)
 #
-# How Kimi Code (2.1.1 to 2.3.2) runs it: with a JSON snapshot on stdin; only the first
-# stdout line is used. On Windows through `cmd.exe /d /s /c <command>`: install.ps1 points
+# How Kimi Code (2.1.1 to 2.10.0) runs it: with a JSON snapshot on stdin; only the first
+# stdout line is used. On Windows through `cmd.exe /d /s /c <command>` (2.10: with the
+# command in quotes, which /s takes off again): install.ps1 points
 # <command> at statusline.cmd, which starts Git Bash on this file. On macOS through
 # `sh -c <command>` in a process group of its own: install.sh points <command> at
 # /bin/bash and this file. A run still going at 300 ms is killed (taskkill /T /F, or
@@ -230,6 +231,7 @@ if [[ ${1:-} == --refresh ]]; then
   done
   now
   if [[ -n $token ]]; then
+    exp=${exp%%.*}   # Kimi Code writes the expiry with a fraction (1796988227.8)
     [[ $exp =~ $NUM_RE ]] && (( exp > 0 && exp <= NOW )) && fail
   else
     token=$apikey
@@ -241,26 +243,26 @@ if [[ ${1:-} == --refresh ]]; then
     curl -sf -m 8 -K - "${base%/}/usages" 2>/dev/null)
   [[ -z $resp ]] && fail
 
+  # The windows as Kimi Code's own /usage reads them: "usages", a used_ratio per window
+  # (limit_5h, limit_7d, limit_month_total). The older "limits" (5 hours) and "usage" (the
+  # week), still sent next to it, only if a window is missing there.
   # "-" for a missing value: `read` would merge an empty field away and shift the rest
   IFS=$'\t' read -r p5 r5 p7 r7 pm rm < <("$JQ" -r '
     def num(x): (x | if type=="string" then tonumber else . end) // 0;
     def pct(u;l): if num(l)>0 then ((num(u)*100/num(l))|round|tostring) else "-" end;
+    def ratio(e): e.used_ratio | if type=="string" then tonumber? else . end | numbers | .*100 | round | tostring;
     ((.limits // []) | map(select(.window and .window.duration==300 and .window.timeUnit=="TIME_UNIT_MINUTE")) | .[0] // {}) as $w
     | ($w.detail // {}) as $wd
     | (.usage // {}) as $wk
     | (.usages // {}) as $u2
     | ($u2.limit_5h // {}) as $n5
     | ($u2.limit_7d // {}) as $n7
-    | ($u2.month_total // $u2.monthTotal // {}) as $mo
-    | [ (if ($wd|length)>0 then pct($wd.used; $wd.limit)
-         elif ($n5.used_ratio != null) then (($n5.used_ratio*100)|round|tostring)
-         else "-" end),
-        ($wd.resetTime // $n5.reset_time // "-"),
-        (if ($wk|length)>0 then pct($wk.used; $wk.limit)
-         elif ($n7.used_ratio != null) then (($n7.used_ratio*100)|round|tostring)
-         else "-" end),
-        ($wk.resetTime // $n7.reset_time // "-"),
-        (if ($mo.used_ratio != null) then (($mo.used_ratio*100)|round|tostring) else "-" end),
+    | ($u2.limit_month_total // $u2.month_total // $u2.monthTotal // {}) as $mo
+    | [ (ratio($n5) // (if ($wd|length)>0 then pct($wd.used; $wd.limit) else "-" end)),
+        ($n5.reset_time // $wd.resetTime // "-"),
+        (ratio($n7) // (if ($wk|length)>0 then pct($wk.used; $wk.limit) else "-" end)),
+        ($n7.reset_time // $wk.resetTime // "-"),
+        (ratio($mo) // "-"),
         ($mo.reset_time // $mo.resetTime // "-")
       ] | map(if . == "" then "-" else . end) | @tsv' <<<"$resp" 2>/dev/null | tr -d '\r')
   [[ $p5 =~ ^[0-9]+$ || $p7 =~ ^[0-9]+$ || $pm =~ ^[0-9]+$ ]] || fail
@@ -305,13 +307,22 @@ fi
 #   U <epoch> <model> <alias>      last completed model call of a turn (main agent only;
 #                                  each one refreshes the server's prompt cache): its
 #                                  upstream model id (k3) and Kimi's alias (kimi-code/k3)
-#   A <alias>                      the model selected last (a request or a /model switch)
+#   A <alias>                      the model selected last (the session's start, a /model
+#                                  switch, or a request)
 #   Q <alias> <model>              the last request, carried into the next chunk ($ra, $rm):
 #                                  its completion may come in a later chunk
 #   T <1|0>                        last turn boundary: started / ended, Esc included (main)
+#   M <swarm|tower> <1|0>          last switch of swarm or tower mode, /swarm and /tower
+#                                  (Kimi Code 2.9 and later; main agent only). As in Kimi
+#                                  Code, a swarm enter by the model (trigger "tool") is not
+#                                  the mode
 #   B                              the end: jq got through the whole chunk. Only complete
 #                                  lines count; a record still being written is left for
 #                                  the next scan
+# Kimi Code 2.3 logged each request (llm.request, with the upstream model id); later versions
+# log only the completed call (usage.record, with the alias), so the model id is then the
+# alias without its provider ("kimi-code/k3.1-pro" -> "k3.1-pro"), as Kimi Code names the
+# models of its plan.
 # Edit counts are a real line diff (common head/tail trimmed, LCS on the rest), like
 # Claude Code's, instead of every old_string/new_string line.
 JQ_SCAN='
@@ -350,13 +361,17 @@ split("\n")[:-1] as $done
           elif $r.type == "usage.record" and ($r.usageScope // "turn") == "turn" and ($r.time | type) == "number" then
             (($r.model | strings) // .ra) as $a
             | .u = [($r.time / 1000 | floor), (if $a == .ra then .rm else ($a | sub("^.*/"; "")) end), $a]
-          elif $r.type == "config.update" and ($r.modelAlias | type) == "string" then .cur = $r.modelAlias
+          elif ($r.type == "config.update" or $r.type == "profile.bind") and ($r.modelAlias | type) == "string" then .cur = $r.modelAlias
           else . end)
         | (if .u then "U\t\(.u[0])\t\(.u[1])\t\(.u[2])" else empty end),
           (if .cur then "A\t\(.cur)" else empty end),
           "Q\t\(.ra)\t\(.rm)" ),
       (([$recs[] | .type | select(. == "agent.turn.started" or . == "turn.prompt" or . == "agent.turn.ended" or . == "turn.ended")]
-         | last) // empty | "T\t\(if . == "agent.turn.started" or . == "turn.prompt" then 1 else 0 end)")
+         | last) // empty | "T\t\(if . == "agent.turn.started" or . == "turn.prompt" then 1 else 0 end)"),
+      ( ("swarm", "tower") as $m
+        | ([$recs[] | select((.agentId // "main") == "main")
+            | select((.type == "\($m)_mode.enter" and .trigger != "tool") or .type == "\($m)_mode.exit") | .type]
+           | last) // empty | "M\t\($m)\t\(if endswith(".enter") then 1 else 0 end)")
     else empty end ),
   "B"
 '
@@ -370,10 +385,11 @@ if [[ ${1:-} == --scan ]]; then
   st="$CACHE_DIR/$sid.state"
   # SID.state: "<added>\t<removed>\t<effort>", then "K\t<last model call epoch>\t<in a turn
   # 1|0>\t<its model>\t<its alias>\t<alias selected now>\t<last request's alias>\t<..model>"
-  # (the render reads these two lines), "F\t<wire file>\t<bytes consumed>" and
-  # "P\t<callId>\t<added>:<removed>" for Edit/Write calls still awaiting their result.
+  # and "M\t<swarm mode 1|0>\t<tower mode 1|0>" (the render reads these three lines),
+  # "F\t<wire file>\t<bytes consumed>" and "P\t<callId>\t<added>:<removed>" for Edit/Write
+  # calls still awaiting their result.
   pend_re='^(0|[1-9][0-9]{0,8}):(0|[1-9][0-9]{0,8})$'
-  reset_k() { used=0 busy=0 model=- alias=- cur=- ra=- rm=-; }
+  reset_k() { used=0 busy=0 model=- alias=- cur=- ra=- rm=- swarm=0 tower=0; }
   # bash 3.2 has no associative arrays, so these are parallel arrays (short lists): the
   # session's logs files[i] with their size[i] and bytes consumed off[i], logs in the state
   # but not on disk right now gone[i] with gone_off[i] (kept, should they come back), and
@@ -393,7 +409,7 @@ if [[ ${1:-} == --scan ]]; then
   files=( "$sdir"/agents/*/wire.jsonl )
   [[ -f ${files[0]} ]] || exit 0
   size=() off=() gone=() gone_off=() pid=() pval=()
-  added=0 removed=0 effort= kline=0
+  added=0 removed=0 effort= kline=0 mline=0
   reset_k
   if [[ -f $st ]]; then
     { IFS=$'\t' read -r added removed effort
@@ -409,12 +425,13 @@ if [[ ${1:-} == --scan ]]; then
                    $g =~ $ID_RE && $h =~ $ID_RE ]]; then
                used=$a busy=$b model=$c alias=$d cur=$e ra=$g rm=$h kline=1
              fi;;
+          M) [[ $a == [01] && $b == [01] ]] && { swarm=$a tower=$b mline=1; };;
         esac
       done
     } < "$st"
-    # written by a version without this K line (or a broken one): read the logs again from
-    # the start
-    (( kline )) || { added=0 removed=0; off=(); gone=(); gone_off=(); pid=(); pval=(); }
+    # written by a version without the K line (0.1.0) or the M line (0.3.0), or a broken
+    # one: read the logs again from the start
+    (( kline && mline )) || { added=0 removed=0; reset_k; off=(); gone=(); gone_off=(); pid=(); pval=(); }
   fi
   [[ $added =~ $NUM_RE ]] || added=0
   [[ $removed =~ $NUM_RE ]] || removed=0
@@ -465,6 +482,7 @@ if [[ ${1:-} == --scan ]]; then
           A) [[ $a =~ $ID_RE ]] && cur=$a ;;
           Q) [[ $a =~ $ID_RE && $b =~ $ID_RE ]] && ra=$a rm=$b ;;
           T) [[ $a == [01] ]] && busy=$a ;;
+          M) [[ $b == [01] ]] && case $a in swarm) swarm=$b;; tower) tower=$b;; esac ;;
         esac
       done
     done
@@ -472,6 +490,7 @@ if [[ ${1:-} == --scan ]]; then
 
   { printf '%s\t%s\t%s\n' "$added" "$removed" "$effort"
     printf 'K\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$used" "$busy" "$model" "$alias" "$cur" "$ra" "$rm"
+    printf 'M\t%s\t%s\n' "$swarm" "$tower"
     for i in "${!files[@]}"; do [[ -n ${off[i]:-} ]] && printf 'F\t%s\t%s\n' "${files[i]}" "${off[i]}"; done
     for i in "${!gone[@]}"; do printf 'F\t%s\t%s\n' "${gone[i]}" "${gone_off[i]}"; done
     for i in "${!pid[@]}"; do printf 'P\t%s\t%s\n' "${pid[i]}" "${pval[i]}"; done
@@ -530,9 +549,9 @@ jstr cwd;            cwd=${REPLY//\\\\/\\}
 jstr permissionMode; perm=$REPLY
 jstr sessionId;      sid=$REPLY
 
-# session: elapsed time, changed lines, thinking effort and the prompt cache's state (all
-# but the first from SID.state)
-added=0 removed=0 effort= el= cused=0 cbusy=0 cmodel=- calias=- ccur=-
+# session: elapsed time, changed lines, thinking effort, the prompt cache's state and swarm
+# and tower mode (all but the first from SID.state)
+added=0 removed=0 effort= el= cused=0 cbusy=0 cmodel=- calias=- ccur=- mswarm=0 mtower=0
 if [[ -n $sid ]]; then
   sdir=""
   pcache="$CACHE_DIR/$sid.path"
@@ -578,14 +597,18 @@ if [[ -n $sid ]]; then
     fi
 
     st="$CACHE_DIR/$sid.state"
-    k=
-    [[ -f $st ]] && { IFS=$'\t' read -r added removed effort; IFS=$'\t' read -r k cused cbusy cmodel calias ccur _; } < "$st"
+    k= m= old=0
+    [[ -f $st ]] && { IFS=$'\t' read -r added removed effort; IFS=$'\t' read -r k cused cbusy cmodel calias ccur _
+      IFS=$'\t' read -r m mswarm mtower _; } < "$st"
     [[ $k == K && $cused =~ $NUM_RE && $cbusy == [01] && $cmodel =~ $ID_RE && $calias =~ $ID_RE && $ccur =~ $ID_RE ]] ||
-      cused=0 cbusy=0 cmodel=- calias=- ccur=-
+      { cused=0 cbusy=0 cmodel=- calias=- ccur=- old=1; }
+    [[ $m == M && $mswarm == [01] && $mtower == [01] ]] || { mswarm=0 mtower=0 old=1; }
     # the main log has records the state doesn't have yet: most likely a turn is running
     [[ $sdir/agents/main/wire.jsonl -nt $st ]] && cbusy=1
+    # scan when a log has records the state doesn't have yet, or when the state was written by
+    # an older version (no K or M line) or is broken, even in a session that is idle right now
     for f in "$sdir"/agents/*/wire.jsonl; do
-      if [[ $f -nt $st ]]; then
+      if [[ $f -nt $st ]] || { (( old )) && [[ -f $f ]]; }; then
         lock_busy "$CACHE_DIR/$sid.scan.lock" || spawn --scan "$sid" "$sdir"
         break
       fi
@@ -613,6 +636,10 @@ esac
 seg=""
 [[ -n $perm ]] && seg="${esc}[1;${pc}m${pl}${RST}"
 [[ $input =~ \"planMode\"[[:space:]]*:[[:space:]]*true ]] && seg+="${seg:+ }${esc}[1;95mplan${RST}"
+# swarm and tower mode, as Kimi Code's own footer has them (from the session log: Kimi Code
+# doesn't pass them to the command); in cyan, for its teal
+(( mswarm )) && seg+="${seg:+ }${esc}[1;36mswarm${RST}"
+(( mtower )) && seg+="${seg:+ }${esc}[1;36mtower${RST}"
 [[ -n $seg ]] && parts+=("$seg")
 
 # model · effort
