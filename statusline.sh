@@ -4,7 +4,7 @@
 #    Ask When Needed | 󰚩 K3 · max | 󰉋 ~/Desktop | 󰊢 main | 󰪞 5h 5% · 3h41m · 7d 1% · Mon 07:00 | 󱦻 1h23m +120/-45 |  24m
 # (no context segment: the TUI's second footer line already shows context usage)
 #
-# How Kimi Code (2.1.1 to 2.10.0) runs it: with a JSON snapshot on stdin; only the first
+# How Kimi Code (2.1.1 to 2.10.2) runs it: with a JSON snapshot on stdin; only the first
 # stdout line is used. On Windows through `cmd.exe /d /s /c <command>` (2.10: with the
 # command in quotes, which /s takes off again): install.ps1 points
 # <command> at statusline.cmd, which starts Git Bash on this file. On macOS through
@@ -303,14 +303,18 @@ fi
 # jq program for --scan. Input: one raw chunk of wire.jsonl (-Rs). Output lines:
 #   C <callId> <added> <removed>   an Edit/Write call (counted once its result is in)
 #   R <callId> <ok 0|1> <times>    a tool result; times = N of "Replaced N occurrences"
-#   E <effort>                     last thinkingEffort in the chunk (main agent only)
+#   E <effort>                     the session's effort: the last thinkingEffort in the chunk
+#                                  (main agent only, and not from other records that have
+#                                  one: subagent.spawned has the sub-agent's)
 #   U <epoch> <model> <alias>      last completed model call of a turn (main agent only;
 #                                  each one refreshes the server's prompt cache): its
 #                                  upstream model id (k3) and Kimi's alias (kimi-code/k3)
 #   A <alias>                      the model selected last (the session's start, a /model
 #                                  switch, or a request)
-#   Q <alias> <model>              the last request, carried into the next chunk ($ra, $rm):
-#                                  its completion may come in a later chunk
+#   Q <alias> <model> <effort>     carried into the next chunk: the last request ($ra, $rm),
+#                                  as its completion may come in a later chunk, and the
+#                                  effort the last turn started with ($te; "-" = unknown).
+#                                  A switch during a turn counts from the next turn on
 #   T <1|0>                        last turn boundary: started / ended, Esc included (main)
 #   M <swarm|tower> <1|0>          last switch of swarm or tower mode, /swarm and /tower
 #                                  (Kimi Code 2.9 and later; main agent only). As in Kimi
@@ -341,6 +345,9 @@ def diffcount($o; $n):
   | $n[$p:($n | length) - $s] as $b
   | (if ($a | length) * ($b | length) <= 250000 then lcslen($a; $b) else 0 end) as $l
   | [($b | length) - $l, ($a | length) - $l];
+def session_effort:
+  select((.agentId // "main") == "main" and (.type == "config.update" or .type == "profile.bind"
+    or (.type == "llm.request" and (.kind // "loop") == "loop"))) | .thinkingEffort | strings | select(. != "");
 split("\n")[:-1] as $done
 | [$done[] | fromjson? | objects] as $recs
 | ( $recs[]
@@ -354,9 +361,13 @@ split("\n")[:-1] as $done
         "R\t\(.toolCallId)\t\(if .result.isError then 0 else 1 end)\t\((.result.output | strings | capture("^Replaced (?<n>[0-9]+) occurrence") | .n | tonumber) // 1)"
       else empty end ),
   ( if $main then
-      (([$recs[] | .thinkingEffort? | strings] | last) // empty | "E\t\(.)"),
-      ( reduce ($recs[] | select((.agentId // "main") == "main")) as $r ({ra: $ra, rm: $rm};
-          if $r.type == "llm.request" and ($r.kind // "loop") == "loop" then
+      (([$recs[] | session_effort] | last) // empty | "E\t\(.)"),
+      ( reduce ($recs[] | select((.agentId // "main") == "main")) as $r ({ra: $ra, rm: $rm, eff: $eff, te: $te};
+          ([$r | session_effort][0]) as $e
+          | (if $e then .eff = $e
+             elif $r.type == "turn.prompt" or $r.type == "agent.turn.started" then .te = .eff
+             else . end)
+          | if $r.type == "llm.request" and ($r.kind // "loop") == "loop" then
             .ra = (($r.modelAlias | strings) // "-") | .rm = (($r.model | strings) // "-") | .cur = .ra
           elif $r.type == "usage.record" and ($r.usageScope // "turn") == "turn" and ($r.time | type) == "number" then
             (($r.model | strings) // .ra) as $a
@@ -365,7 +376,7 @@ split("\n")[:-1] as $done
           else . end)
         | (if .u then "U\t\(.u[0])\t\(.u[1])\t\(.u[2])" else empty end),
           (if .cur then "A\t\(.cur)" else empty end),
-          "Q\t\(.ra)\t\(.rm)" ),
+          "Q\t\(.ra)\t\(.rm)\t\(.te)" ),
       (([$recs[] | .type | select(. == "agent.turn.started" or . == "turn.prompt" or . == "agent.turn.ended" or . == "turn.ended")]
          | last) // empty | "T\t\(if . == "agent.turn.started" or . == "turn.prompt" then 1 else 0 end)"),
       ( ("swarm", "tower") as $m
@@ -384,12 +395,13 @@ if [[ ${1:-} == --scan ]]; then
   t0=$NOW
   st="$CACHE_DIR/$sid.state"
   # SID.state: "<added>\t<removed>\t<effort>", then "K\t<last model call epoch>\t<in a turn
-  # 1|0>\t<its model>\t<its alias>\t<alias selected now>\t<last request's alias>\t<..model>"
+  # 1|0>\t<its model>\t<its alias>\t<alias selected now>\t<last request's alias>\t<..model>
+  # \t<effort of the last turn>" (no effort there before 0.3.2: unknown until the next turn)
   # and "M\t<swarm mode 1|0>\t<tower mode 1|0>" (the render reads these three lines),
   # "F\t<wire file>\t<bytes consumed>" and "P\t<callId>\t<added>:<removed>" for Edit/Write
   # calls still awaiting their result.
   pend_re='^(0|[1-9][0-9]{0,8}):(0|[1-9][0-9]{0,8})$'
-  reset_k() { used=0 busy=0 model=- alias=- cur=- ra=- rm=- swarm=0 tower=0; }
+  reset_k() { used=0 busy=0 model=- alias=- cur=- ra=- rm=- te=- swarm=0 tower=0; }
   # bash 3.2 has no associative arrays, so these are parallel arrays (short lists): the
   # session's logs files[i] with their size[i] and bytes consumed off[i], logs in the state
   # but not on disk right now gone[i] with gone_off[i] (kept, should they come back), and
@@ -414,7 +426,7 @@ if [[ ${1:-} == --scan ]]; then
   if [[ -f $st ]]; then
     { IFS=$'\t' read -r added removed effort
       # numbers only: these end up in arithmetic, which would evaluate anything else
-      while IFS=$'\t' read -r k a b c d e g h; do
+      while IFS=$'\t' read -r k a b c d e g h j; do
         case $k in
           F) if [[ $b =~ $NUM_RE ]]; then
                for i in "${!files[@]}"; do [[ ${files[i]} == "$a" ]] && { off[i]=$b; continue 2; }; done
@@ -424,6 +436,7 @@ if [[ ${1:-} == --scan ]]; then
           K) if [[ $a =~ $NUM_RE && $b == [01] && $c =~ $ID_RE && $d =~ $ID_RE && $e =~ $ID_RE &&
                    $g =~ $ID_RE && $h =~ $ID_RE ]]; then
                used=$a busy=$b model=$c alias=$d cur=$e ra=$g rm=$h kline=1
+               [[ $j =~ $ID_RE ]] && te=$j
              fi;;
           M) [[ $a == [01] && $b == [01] ]] && { swarm=$a tower=$b mline=1; };;
         esac
@@ -454,7 +467,7 @@ if [[ ${1:-} == --scan ]]; then
       main=false; [[ $f == */agents/main/wire.jsonl ]] && main=true
       out=()
       while IFS= read -r l || [[ -n $l ]]; do out+=("$l"); done < <(tail -c +$((o + 1)) -- "$f" | head -c $((s - o)) |
-        "$JQ" -Rsr --argjson main "$main" --arg ra "$ra" --arg rm "$rm" "$JQ_SCAN" 2>/dev/null | tr -d '\r')
+        "$JQ" -Rsr --argjson main "$main" --arg ra "$ra" --arg rm "$rm" --arg eff "${effort:--}" --arg te "$te" "$JQ_SCAN" 2>/dev/null | tr -d '\r')
       # apply a chunk only if jq got all the way through it
       (( ${#out[@]} )) && [[ ${out[${#out[@]} - 1]} == B ]] || continue
       # Bytes consumed: the complete lines, so a record still being written is read whole by
@@ -480,7 +493,8 @@ if [[ ${1:-} == --scan ]]; then
           E) effort=$a ;;
           U) [[ $a =~ $NUM_RE && $b =~ $ID_RE && $c =~ $ID_RE ]] && used=$a model=$b alias=$c ;;
           A) [[ $a =~ $ID_RE ]] && cur=$a ;;
-          Q) [[ $a =~ $ID_RE && $b =~ $ID_RE ]] && ra=$a rm=$b ;;
+          Q) [[ $a =~ $ID_RE && $b =~ $ID_RE ]] && ra=$a rm=$b
+             [[ $c =~ $ID_RE ]] && te=$c ;;
           T) [[ $a == [01] ]] && busy=$a ;;
           M) [[ $b == [01] ]] && case $a in swarm) swarm=$b;; tower) tower=$b;; esac ;;
         esac
@@ -489,7 +503,7 @@ if [[ ${1:-} == --scan ]]; then
   fi
 
   { printf '%s\t%s\t%s\n' "$added" "$removed" "$effort"
-    printf 'K\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$used" "$busy" "$model" "$alias" "$cur" "$ra" "$rm"
+    printf 'K\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$used" "$busy" "$model" "$alias" "$cur" "$ra" "$rm" "$te"
     printf 'M\t%s\t%s\n' "$swarm" "$tower"
     for i in "${!files[@]}"; do [[ -n ${off[i]:-} ]] && printf 'F\t%s\t%s\n' "${files[i]}" "${off[i]}"; done
     for i in "${!gone[@]}"; do printf 'F\t%s\t%s\n' "${gone[i]}" "${gone_off[i]}"; done
@@ -513,10 +527,15 @@ jstr() { # $1 = key -> REPLY = its string value in the snapshot ('' when absent 
 }
 
 config_effort() { # REPLY = [thinking].effort, else default_model's default_effort; "off" when disabled
+  # With a "?" when another effort may be in use. Picks in /model and /effort are saved here,
+  # but for a Kimi Code plan's model one at or above its default effort is saved as that
+  # default (Kimi Code 2.10's thinkingEffortToConfig): "high" can stand for max. And a model
+  # ($model) other than the default one was picked for this session only (Alt+S, or -m).
   # sec: where the line is: top (before any table), thinking, model / over(rides) of the
   # default model, or "" (any other table). TOML has the top-level keys before the first
   # table, so default_model is known by the time its [models."..."] table comes.
-  local l eff= toff=0 dmodel= sec=top meff=
+  local l eff= toff=0 dmodel= sec=top meff= prov= sup= name= id= cap= e list
+  local sup_re='^[[:space:]]*support_efforts[[:space:]]*=[[:space:]]*\[([^]]*)\]'
   REPLY=
   [[ -f $KHOME/config.toml ]] || return
   while IFS= read -r l || [[ -n $l ]]; do
@@ -536,11 +555,25 @@ config_effort() { # REPLY = [thinking].effort, else default_model's default_effo
       model|over)   # the first default_effort in the model's table; its overrides win
         if [[ $l =~ ^[[:space:]]*default_effort[[:space:]]*=[[:space:]]*\"([a-zA-Z]+)\" ]]; then
           [[ -z $meff || $sec == over ]] && meff=${BASH_REMATCH[1]}
+        elif [[ $l =~ $sup_re ]]; then
+          [[ -z $sup || $sec == over ]] && sup=${BASH_REMATCH[1]}
+        elif [[ $l =~ ^[[:space:]]*display_name[[:space:]]*=[[:space:]]*\"([^\"]+)\" ]]; then
+          [[ -z $name || $sec == over ]] && name=${BASH_REMATCH[1]}
+        elif [[ $sec == model && $l =~ ^[[:space:]]*(provider|model)[[:space:]]*=[[:space:]]*\"([^\"]+)\" ]]; then
+          if [[ ${BASH_REMATCH[1]} == model ]]; then id=${BASH_REMATCH[2]}; else prov=${BASH_REMATCH[2]}; fi
         fi ;;
     esac
   done < "$KHOME/config.toml"
   (( toff )) && eff=off
   REPLY=${eff:-$meff}
+  [[ -n $REPLY ]] || return
+  name=${name:-${id:-$dmodel}}
+  if [[ -n $name && $model != "$name" ]]; then REPLY+='?'; return; fi
+  sup=${sup//[!A-Za-z0-9_-]/ }; list=( $sup )
+  [[ $eff && $prov == managed:kimi-code && ${#list[@]} -gt 0 ]] || return
+  for e in "${list[@]}"; do [[ $e == "$meff" ]] && cap=$e; done
+  cap=${cap:-${list[${#list[@]} / 2]}}
+  [[ $eff == "$cap" && $eff != "${list[${#list[@]} - 1]}" ]] && REPLY+='?'
 }
 
 jstr model;          model=$REPLY
@@ -548,10 +581,11 @@ jstr gitBranch;      git_branch=$REPLY
 jstr cwd;            cwd=${REPLY//\\\\/\\}
 jstr permissionMode; perm=$REPLY
 jstr sessionId;      sid=$REPLY
+jstr thinkingEffort; peffort=$REPLY   # not in Kimi Code 2.10 yet: MoonshotAI/kimi-code#2741
 
 # session: elapsed time, changed lines, thinking effort, the prompt cache's state and swarm
 # and tower mode (all but the first from SID.state)
-added=0 removed=0 effort= el= cused=0 cbusy=0 cmodel=- calias=- ccur=- mswarm=0 mtower=0
+added=0 removed=0 effort= el= cused=0 cbusy=0 cmodel=- calias=- ccur=- cte=- mswarm=0 mtower=0
 if [[ -n $sid ]]; then
   sdir=""
   pcache="$CACHE_DIR/$sid.path"
@@ -598,10 +632,10 @@ if [[ -n $sid ]]; then
 
     st="$CACHE_DIR/$sid.state"
     k= m= old=0
-    [[ -f $st ]] && { IFS=$'\t' read -r added removed effort; IFS=$'\t' read -r k cused cbusy cmodel calias ccur _
+    [[ -f $st ]] && { IFS=$'\t' read -r added removed effort; IFS=$'\t' read -r k cused cbusy cmodel calias ccur _ _ cte _
       IFS=$'\t' read -r m mswarm mtower _; } < "$st"
     [[ $k == K && $cused =~ $NUM_RE && $cbusy == [01] && $cmodel =~ $ID_RE && $calias =~ $ID_RE && $ccur =~ $ID_RE ]] ||
-      { cused=0 cbusy=0 cmodel=- calias=- ccur=- old=1; }
+      { cused=0 cbusy=0 cmodel=- calias=- ccur=- cte=- old=1; }
     [[ $m == M && $mswarm == [01] && $mtower == [01] ]] || { mswarm=0 mtower=0 old=1; }
     # the main log has records the state doesn't have yet: most likely a turn is running
     [[ $sdir/agents/main/wire.jsonl -nt $st ]] && cbusy=1
@@ -618,7 +652,13 @@ fi
 [[ $added =~ $NUM_RE ]] || added=0
 [[ $removed =~ $NUM_RE ]] || removed=0
 [[ $effort =~ ^[A-Za-z0-9_-]{0,20}$ ]] || effort=
-# the session log has the effort actually in use; config.toml only until it is scanned
+# Another effort selected since the last turn won't find the prompt cache, says Kimi Code
+# (/effort: "Switching effort invalidates the existing prompt cache")
+ceffort=0
+[[ -n $effort && $cte =~ $ID_RE && $cte != - && $effort != "$cte" ]] && ceffort=1
+[[ $peffort =~ ^[A-Za-z0-9_-]{1,20}$ ]] && effort=$peffort
+# The effort in use is Kimi Code's own or the session log's. Before the first prompt there is
+# no log, only the default saved in config.toml, with a "?" when that may not be it.
 if [[ -z $effort ]]; then config_effort; effort=$REPLY; fi
 [[ $effort == on ]] && effort=thinking        # thinking on, model without effort levels
 
@@ -711,7 +751,8 @@ fi
 # Kimi Code's own estimate for the model (cache-rules), counted from the last model call.
 # Every call refreshes the cache, so during a turn the countdown is hidden, unless the
 # cache has expired anyway (a long tool run, or a turn that never logged its end). Another
-# model selected since then (/model) won't find the cache either: "cold" as well.
+# model or effort selected since then (/model, /effort) won't find the cache either: "cold"
+# as well (an effort selected during a turn only applies to the next one: after the turn).
 # Blue, yellow in the last 5 minutes, then "cold", as in the Claude Code status line.
 ttl=""
 if (( cused > 0 )) && [[ -f $CACHE_RULES ]]; then
@@ -721,7 +762,7 @@ if (( cused > 0 )) && [[ -f $CACHE_RULES ]]; then
 fi
 if [[ $ttl =~ $NUM_RE ]] && (( ttl > 0 )); then
   t=$(( cused + ttl - NOW ))
-  if (( t <= 0 )) || [[ $ccur != - && $ccur != "$calias" ]]; then
+  if (( t <= 0 || (ceffort && ! cbusy) )) || [[ $ccur != - && $ccur != "$calias" ]]; then
     parts+=("${esc}[33m cold${RST}")
   elif [[ $cbusy == 0 ]]; then
     c=34; (( t < 300 )) && c=33

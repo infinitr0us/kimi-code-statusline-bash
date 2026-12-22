@@ -90,13 +90,14 @@ function Get-Command-From-Tui([string]$KimiHome) {
 # One status line run as Kimi Code does it: Node hands `cmd.exe /d /s /c <command>` the
 # command in double quotes when it has a space (Kimi Code 2.10 and later: always, verbatim;
 # -Quoted), and the snapshot comes on stdin.
-function Invoke-Render([string]$KimiHome, [string]$Mode = 'yolo', [string]$Cwd = $HOME, [string]$Sid = $null, [bool]$Plan = $false, [string]$Branch = 'main', [switch]$Quoted) {
+function Invoke-Render([string]$KimiHome, [string]$Mode = 'yolo', [string]$Cwd = $HOME, [string]$Sid = $null, [bool]$Plan = $false, [string]$Branch = 'main', [string]$Effort = '', [switch]$Quoted) {
     $command = Get-Command-From-Tui $KimiHome
     if (-not $command) { throw "no status line command in $KimiHome\tui.toml" }
     $snap = [ordered]@{
         model = 'K3'; cwd = $Cwd; gitBranch = $Branch; permissionMode = $Mode; planMode = $Plan
         contextUsage = 0.1; contextTokens = 1000; maxContextTokens = 10000; sessionId = $Sid; version = '2.2.0'
     }
+    if ($Effort) { $snap.thinkingEffort = $Effort }   # (Kimi Code 2.10 doesn't pass it)
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $env:ComSpec
     $psi.Arguments = '/d /s /c ' + $(if ($Quoted -or $command -match '\s') { '"' + $command + '"' } else { $command })
@@ -163,6 +164,9 @@ function Model-Request([string]$Model, [double]$MinutesAgo = 0, [string]$Alias =
 }
 function Model-Switch([string]$Model) {   # /model while idle
     Get-Record ([ordered]@{ type = 'config.update'; modelAlias = "kimi-code/$Model"; thinkingEffort = 'high'; time = (Get-EpochMs) })
+}
+function Effort-Switch([string]$Effort) {   # /effort, as Kimi Code 2.10 logs it
+    Get-Record ([ordered]@{ type = 'config.update'; agentId = 'main'; thinkingEffort = $Effort; time = (Get-EpochMs) })
 }
 # Kimi Code's own cached copy of the prompt-cache rules (cache\client-configs)
 function Write-KimiCacheRules([string]$KimiHome, [int]$Seconds) {
@@ -244,12 +248,35 @@ try {
     $o = Invoke-Render $A -Mode 'yolo' -Plan $true
     Check 'plan mode badge' ($o.Text.StartsWith('Ask When Needed plan | ')) $o.Text
     $o = Invoke-Render $A -Cwd (Join-Path $HOME 'Desktop\proj')
-    Check 'model and config effort' ($o.Text.Contains("$($G.model) K3 $($G.dot) high")) $o.Text
+    Check 'model and config effort' ($o.Text.Contains("$($G.model) K3 $($G.dot) high | ")) $o.Text
     Check 'home folder shown as ~' ($o.Text.Contains("$($G.dir) ~/Desktop/proj")) $o.Text
     Check 'git branch' ($o.Text.Contains("$($G.git) main")) $o.Text
     $o = Invoke-Render $A -Cwd 'D:\a\b\c\d\e' -Branch $null
     Check 'long path keeps the last 3 folders' ($o.Text.Contains("$($G.dir) $($G.ellipsis)/c/d/e")) $o.Text
     Check 'no branch, no git part' (-not $o.Text.Contains($G.git)) $o.Text
+    $o = Invoke-Render $A -Effort 'max'
+    Check 'the effort from the snapshot, should Kimi Code pass it' ($o.Text.Contains("$($G.model) K3 $($G.dot) max | ")) $o.Text
+    # Before the first message, the default saved in config.toml: with a "?" where Kimi Code
+    # saves a higher pick as that value too, or for another model than the default one
+    $config = Read-Text "$A\config.toml"
+    $three = 'support_efforts = [ "low", "high", "max" ]' + "`n"
+    $overMax = "`n[models.`"kimi-code/k3`".overrides]`ndefault_effort = `"max`"`n"
+    foreach ($case in @(
+            @{ name = 'the default effort, with higher ones'; effort = 'high'; more = $three; want = 'high?' },
+            @{ name = 'above it'; effort = 'max'; more = $three; want = 'max' },
+            @{ name = 'below it'; effort = 'low'; more = $three; want = 'low' },
+            @{ name = 'the highest one'; effort = 'high'; more = 'support_efforts = ["low", "high"]' + "`n"; want = 'high' },
+            @{ name = 'the default raised in overrides'; effort = 'high'; more = $three + $overMax; want = 'high' },
+            @{ name = '... and saved'; effort = 'max'; more = $three + $overMax; want = 'max' },
+            @{ name = 'another provider'; effort = 'high'; more = $three; from = 'provider = "managed:kimi-code"'; to = 'provider = "other"'; want = 'high' },
+            @{ name = 'another model selected'; effort = 'max'; more = $three; from = 'display_name = "K3"'; to = 'display_name = "K4"'; want = 'max?' })) {
+        $text = $config.Replace("enabled = true`n", "enabled = true`neffort = `"$($case.effort)`"`n") + $case.more
+        if ($case.from) { $text = $text.Replace($case.from, $case.to) }
+        Write-Text "$A\config.toml" $text
+        $o = Invoke-Render $A
+        Check "saved effort, $($case.name): $($case.want)" ($o.Text.Contains(" K3 $($G.dot) $($case.want) | ")) $o.Text
+    }
+    Write-Text "$A\config.toml" $config
     # Kimi Code 2.10 quotes every command, also one without spaces
     $Q = New-KimiHome 'quoted' -Tui ''
     Invoke-Script (Join-Path $Repo 'install.ps1') @('-KimiHome', $Q) | Out-Null
@@ -277,7 +304,7 @@ try {
     Check 'background scan counts main and sub-agent edits' $ok (Read-Text $state)
     $o = Invoke-Render $A -Sid $sid
     Check 'changed lines +10/-5' ($o.Text -match "1h2[34]m \+10/-5$") $o.Text
-    Check 'thinking effort from the session (main agent only)' ($o.Text.Contains("K3 $($G.dot) max")) $o.Text
+    Check 'thinking effort from the session (main agent only)' ($o.Text.Contains("K3 $($G.dot) max | ")) $o.Text
 
     Add-Text $main ((Edit-Call 'c5' '1' '2') + (Tool-Result 'c5' 'Replaced 1 occurrence'))
     Add-Text $main (Edit-Call 'c6' 'm' 'n').TrimEnd("`n")   # a record still being written
@@ -398,10 +425,10 @@ try {
     Write-Text $cmain ((Get-Record ([ordered]@{ type = 'metadata'; protocol_version = '1.5'; created_at = (Get-EpochMs 30) })) +
         (Get-Record ([ordered]@{ type = 'profile.bind'; agentId = 'main'; modelAlias = 'kimi-code/k3'; profileName = 'agent'; thinkingEffort = 'high'; systemPrompt = 'x'; time = (Get-EpochMs 30) })) +
         (Turn-Start 0) + (Model-Call 10.2) + (Turn-End 0))
-    # K line: last model call (epoch, model, alias), in a turn, the alias selected now, and
-    # the last request (alias, model)
+    # K line: last model call (epoch, model, alias), in a turn, the alias selected now, the
+    # last request (alias, model) and the last turn's effort
     function Get-KPattern([string]$Busy, [string]$Model, [string]$Cur = "kimi-code/$Model") {
-        "(?m)^K`t\d+`t$Busy`t" + [regex]::Escape("$Model`tkimi-code/$Model`t$Cur`t") + '\S+\t\S+$'
+        "(?m)^K`t\d+`t$Busy`t" + [regex]::Escape("$Model`tkimi-code/$Model`t$Cur`t") + '\S+\t\S+\t\S+$'
     }
     $cacheEnd = { param([string]$Text, [int]$Color = 34) "$Esc[$($Color)m$($G.cache) $Text$Esc[0m" }
     Invoke-Render $A -Sid $csid | Out-Null
@@ -418,6 +445,36 @@ try {
     $want = & $cacheEnd '20m'
     $o = Wait-Render $A $csid { param($o) $o.Raw.EndsWith($want) }
     Check '... and back to the first model: the countdown again' ($o.Raw.EndsWith($want)) "$($o.Text) / $(Read-Text $cstate)"
+
+    # another effort (/effort) loses the cache as well
+    Add-Text $cmain (Effort-Switch 'max')
+    $want = & $cacheEnd 'cold' 33
+    $o = Wait-Render $A $csid { param($o) $o.Raw.EndsWith($want) }
+    Check 'another effort selected (/effort): "cold"' ($o.Raw.EndsWith($want) -and $o.Text.Contains("K3 $($G.dot) max | ")) "$($o.Text) / $(Read-Text $cstate)"
+    Add-Text $cmain ((Turn-Start 10) + (Model-Call 10.2) + (Turn-End 10))
+    $want = & $cacheEnd '20m'
+    $o = Wait-Render $A $csid { param($o) $o.Raw.EndsWith($want) }
+    Check '... until a turn has run with it' ($o.Raw.EndsWith($want)) "$($o.Text) / $(Read-Text $cstate)"
+    # a sub-agent's start is logged with its own effort
+    Add-Text $cmain ((Turn-Start 11) + (Get-Record ([ordered]@{ type = 'subagent.spawned'; callerAgentId = 'main'; subagentId = 'agent-0'; model = 'kimi-code/k3.1-pro'; thinkingEffort = 'low'; time = (Get-EpochMs 0) })))
+    Invoke-Render $A -Sid $csid | Out-Null
+    Wait-Until { (Read-Text $cstate) -match (Get-KPattern 1 'k3') } | Out-Null
+    $o = Invoke-Render $A -Sid $csid
+    Check "a sub-agent with another effort: still the session's" ($o.Text.Contains("K3 $($G.dot) max | ") -and -not $o.Text.Contains($G.cache)) "$($o.Text) / $(Read-Text $cstate)"
+    # a switch during a turn counts from the next turn on, also when they are scanned apart
+    Add-Text $cmain (Effort-Switch 'high')
+    $o = Wait-Render $A $csid { param($o) $o.Text.Contains("K3 $($G.dot) high | ") }
+    Check 'an effort selected during a turn: shown, but no "cold" yet' ($o.Text.Contains("K3 $($G.dot) high | ") -and -not $o.Text.Contains($G.cache)) "$($o.Text) / $(Read-Text $cstate)"
+    Add-Text $cmain ((Model-Call 10.2) + (Turn-End 11))
+    $want = & $cacheEnd 'cold' 33
+    $o = Wait-Render $A $csid { param($o) $o.Raw.EndsWith($want) }
+    Check '... "cold" after it' ($o.Raw.EndsWith($want) -and $o.Text.Contains("K3 $($G.dot) high | ")) "$($o.Text) / $(Read-Text $cstate)"
+    # a state from 0.3.1 has no effort in its K line: the countdown goes on as before
+    Wait-Until { -not (Test-Path -LiteralPath (Join-Path $A "cache\statusline\$csid.scan.lock")) } | Out-Null
+    Write-Text $cstate ((Read-Text $cstate) -replace '(?m)^(K(\t[^\t\n]+){7})\t[^\t\n]+$', '$1')
+    $want = & $cacheEnd '20m'
+    $o = Invoke-Render $A -Sid $csid
+    Check 'a state without the effort of the last turn (0.3.1): no false "cold"' ($o.Raw.EndsWith($want)) "$($o.Text) / $(Read-Text $cstate)"
 
     Add-Text $cmain (Turn-Start 1)
     $o = Invoke-Render $A -Sid $csid

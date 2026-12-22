@@ -98,11 +98,11 @@ tui_command() { # $1 = Kimi home -> REPLY = the [status_line] command in its tui
 # One status line run as Kimi Code does it (render.py) -> RAW, TEXT (no colors), CODE, MS.
 # Options: mode= cwd= sid= plan= branch= (branch= alone: no branch)
 render() {
-  local home=$1 mode=yolo cwd=$HOME sid= plan=false branch=main a out json j_cwd j_branch j_sid
+  local home=$1 mode=yolo cwd=$HOME sid= plan=false branch=main effort= a out json j_cwd j_branch j_sid
   shift
   for a in "$@"; do
     case $a in
-      mode=*) mode=${a#*=};; cwd=*) cwd=${a#*=};; sid=*) sid=${a#*=};; plan=*) plan=${a#*=};; branch=*) branch=${a#*=};;
+      mode=*) mode=${a#*=};; cwd=*) cwd=${a#*=};; sid=*) sid=${a#*=};; plan=*) plan=${a#*=};; branch=*) branch=${a#*=};; effort=*) effort=${a#*=};;
     esac
   done
   tui_command "$home" || { echo "no status line command in $home/tui.toml"; exit 1; }
@@ -111,7 +111,9 @@ render() {
   j_branch=null; [[ -n $branch ]] && { js "$branch"; j_branch=$REPLY; }
   j_sid=null; [[ -n $sid ]] && { js "$sid"; j_sid=$REPLY; }
   json='{"model":"K3","cwd":'$j_cwd',"gitBranch":'$j_branch',"permissionMode":"'$mode'","planMode":'$plan
-  json+=',"contextUsage":0.1,"contextTokens":1000,"maxContextTokens":10000,"sessionId":'$j_sid',"version":"2.3.2"}'
+  json+=',"contextUsage":0.1,"contextTokens":1000,"maxContextTokens":10000,"sessionId":'$j_sid',"version":"2.3.2"'
+  [[ -n $effort ]] && json+=',"thinkingEffort":"'$effort'"'   # (Kimi Code 2.10 doesn't pass it)
+  json+='}'
   out=$(KIMI_CODE_HOME=$home "$PY" -I "$REPO/tests/render.py" "$command" "$json" "$RENDER_TIMEOUT")
   CODE=${out%%$'\t'*}; out=${out#*$'\t'}
   MS=${out%%$'\t'*}; RAW=${out#*$'\t'}
@@ -193,6 +195,10 @@ rec_switch() { # /model while idle
   epoch_ms 0
   REC+='{"type":"config.update","modelAlias":"kimi-code/'$1'","thinkingEffort":"high","time":'$REPLY'}'$'\n'
 }
+rec_effort_switch() { # /effort, as Kimi Code 2.10 logs it
+  epoch_ms 0
+  REC+='{"type":"config.update","agentId":"main","thinkingEffort":"'$1'","time":'$REPLY'}'$'\n'
+}
 # Kimi Code's own cached copy of the prompt-cache rules (cache/client-configs)
 write_kimi_cache_rules() { # $1 = home, $2 = seconds
   write_text "$1/cache/client-configs/global%3A%2Fclient_configs%3Aestimated_cache_duration.json" \
@@ -200,7 +206,7 @@ write_kimi_cache_rules() { # $1 = home, $2 = seconds
 }
 k_pattern() { # $1 = in a turn, $2 = model, $3 = alias selected now -> REPLY = an ERE for the K line
   local cur=${3:-kimi-code/$2}
-  REPLY=$'(^|\n)K\t[0-9]+\t'$1$'\t'$2$'\tkimi-code/'$2$'\t'$cur$'\t[^\t\n]+\t[^\t\n]+(\n|$)'
+  REPLY=$'(^|\n)K\t[0-9]+\t'$1$'\t'$2$'\tkimi-code/'$2$'\t'$cur$'\t[^\t\n]+\t[^\t\n]+\t[^\t\n]+(\n|$)'
 }
 
 KIMI_DEFAULT_TUI='# ~/.kimi-code/tui.toml
@@ -291,9 +297,32 @@ done
 render "$A" mode=yolo plan=true
 [[ $TEXT == 'Ask When Needed plan | '* ]]; check 'plan mode badge' $? "$TEXT"
 render "$A" cwd="$HOME/Desktop/proj"
-[[ $TEXT == *"$G_MODEL K3 $DOT high"* ]]; check "model and config effort (the default model's, not [secondary_model]'s)" $? "$TEXT"
+[[ $TEXT == *"$G_MODEL K3 $DOT high | "* ]]; check "model and config effort (the default model's, not [secondary_model]'s)" $? "$TEXT"
 [[ $TEXT == *"$G_DIR ~/Desktop/proj"* ]]; check 'home folder shown as ~' $? "$TEXT"
 [[ $TEXT == *"$G_GIT main"* ]]; check 'git branch' $? "$TEXT"
+render "$A" effort=max
+[[ $TEXT == *"$G_MODEL K3 $DOT max | "* ]]; check 'the effort from the snapshot, should Kimi Code pass it' $? "$TEXT"
+# Before the first message, the default saved in config.toml: with a "?" where Kimi Code
+# saves a higher pick as that value too, or for another model than the default one
+text_of "$A/config.toml"; config=$T
+three=$'support_efforts = [ "low", "high", "max" ]\n'
+over_max=$'\n[models."kimi-code/k3".overrides]\ndefault_effort = "max"\n'
+saved_effort() { # $1 = name, $2 = saved, $3 = lines for the model, $4 = shown, $5 / $6 = replace in config.toml
+  local text=${config/$'enabled = true\n'/$'enabled = true\neffort = "'$2$'"\n'}$3
+  [[ -n ${5:-} ]] && text=${text/$5/$6}
+  write_text "$A/config.toml" "$text"
+  render "$A"
+  [[ $TEXT == *" K3 $DOT $4 | "* ]]; check "saved effort, $1: $4" $? "$TEXT"
+}
+saved_effort 'the default effort, with higher ones' high "$three" 'high?'
+saved_effort 'above it' max "$three" max
+saved_effort 'below it' low "$three" low
+saved_effort 'the highest one' high $'support_efforts = ["low", "high"]\n' high
+saved_effort 'the default raised in overrides' high "$three$over_max" high
+saved_effort '... and saved' max "$three$over_max" max
+saved_effort 'another provider' high "$three" high 'provider = "managed:kimi-code"' 'provider = "other"'
+saved_effort 'another model selected' max "$three" 'max?' 'display_name = "K3"' 'display_name = "K4"'
+write_text "$A/config.toml" "$config"
 render "$A" cwd=/a/b/c/d/e branch=
 [[ $TEXT == *"$G_DIR $ELLIPSIS/c/d/e"* ]]; check 'long path keeps the last 3 folders' $? "$TEXT"
 [[ $TEXT != *"$G_GIT"* ]]; check 'no branch, no git part' $? "$TEXT"
@@ -320,7 +349,7 @@ render "$A" sid=$sid
 wait_until starts_with "$state" $'10\t5\tmax\n'; check 'background scan counts main and sub-agent edits' $? "$(cat "$state" 2>&1)"
 render "$A" sid=$sid
 [[ $TEXT == *" 1h2"[34]"m +10/-5" ]]; check 'changed lines +10/-5' $? "$TEXT"
-[[ $TEXT == *"K3 $DOT max"* ]]; check 'thinking effort from the session (main agent only)' $? "$TEXT"
+[[ $TEXT == *"K3 $DOT max | "* ]]; check 'thinking effort from the session (main agent only)' $? "$TEXT"
 
 REC=; rec_edit c5 1 2; rec_result c5 'Replaced 1 occurrence'
 rec_edit c6 m n; add_text "$main" "${REC%$'\n'}"    # (c6: a record still being written)
@@ -480,6 +509,39 @@ REC=; rec_switch k3; add_text "$cmain" "$REC"
 cache_end 20m; want=$REPLY
 render_until "$A" $csid raw_ends_with "$want"; check '... and back to the first model: the countdown again' $? "$TEXT / $(cat "$cstate")"
 
+# another effort (/effort) loses the cache as well
+ends_with_effort() { raw_ends_with "$1" && [[ $TEXT == *"K3 $DOT $2 | "* ]]; }
+REC=; rec_effort_switch max; add_text "$cmain" "$REC"
+cache_end cold 33; want=$REPLY
+render_until "$A" $csid ends_with_effort "$want" max; check 'another effort selected (/effort): "cold"' $? "$TEXT / $(cat "$cstate")"
+REC=; rec_turn_start 10; rec_call 10.2; rec_turn_end 10; add_text "$cmain" "$REC"
+cache_end 20m; want=$REPLY
+render_until "$A" $csid raw_ends_with "$want"; check '... until a turn has run with it' $? "$TEXT / $(cat "$cstate")"
+# a sub-agent's start is logged with its own effort
+REC=; rec_turn_start 11
+REC+='{"type":"subagent.spawned","callerAgentId":"main","subagentId":"agent-0","model":"kimi-code/k3.1-pro","thinkingEffort":"low","time":1}'$'\n'
+add_text "$cmain" "$REC"
+render "$A" sid=$csid
+k_pattern 1 k3; wait_until file_has "$cstate" "$REPLY" >/dev/null
+render "$A" sid=$csid
+[[ $TEXT == *"K3 $DOT max | "* && $TEXT != *"$G_CACHE"* ]]; check "a sub-agent with another effort: still the session's" $? "$TEXT / $(cat "$cstate")"
+# a switch during a turn counts from the next turn on, also when they are scanned apart
+REC=; rec_effort_switch high; add_text "$cmain" "$REC"
+shows_high() { [[ $TEXT == *"K3 $DOT high | "* ]]; }
+render_until "$A" $csid shows_high
+[[ $TEXT == *"K3 $DOT high | "* && $TEXT != *"$G_CACHE"* ]]; check 'an effort selected during a turn: shown, but no "cold" yet' $? "$TEXT / $(cat "$cstate")"
+REC=; rec_call 10.2; rec_turn_end 11; add_text "$cmain" "$REC"
+cache_end cold 33; want=$REPLY
+render_until "$A" $csid ends_with_effort "$want" high; check '... "cold" after it' $? "$TEXT / $(cat "$cstate")"
+# a state from 0.3.1 has no effort in its K line: the countdown goes on as before
+no_scan() { [[ ! -e $A/cache/statusline/$csid.scan.lock ]]; }
+wait_until no_scan >/dev/null
+write_text "$cstate" "$(sed $'s/^\\(K\\(\t[^\t]*\\)\\{7\\}\\)\t.*$/\\1/' "$cstate")"$'\n'
+backdate 5M "$cmain"; backdate 1M "$cstate"
+cache_end 20m; want=$REPLY
+render "$A" sid=$csid
+raw_ends_with "$want"; check 'a state without the effort of the last turn (0.3.1): no false "cold"' $? "$TEXT / $(cat "$cstate")"
+
 REC=; rec_turn_start 1; add_text "$cmain" "$REC"
 render "$A" sid=$csid
 [[ $TEXT != *"$G_CACHE"* ]]; check 'hidden as soon as the log grows (a turn is likely running)' $? "$TEXT"
@@ -547,7 +609,6 @@ text_starts 'Ask When Needed plan tower | '; check '... and after "plan"' $? "$T
 # a state written by 0.3.0 (no M line): the logs are read again, so a mode turned on before
 # the update still shows, also in a session that is idle (the state newer than its logs, as
 # in these upgrade checks)
-no_scan() { [[ ! -e $A/cache/statusline/$csid.scan.lock ]]; }
 wait_until no_scan
 text_of "$cstate"; write_text "$cstate" "$(printf '%s' "$T" | grep -v $'^M\t')"$'\n'
 backdate 5M "$cmain"

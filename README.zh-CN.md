@@ -21,12 +21,12 @@ Ask When Needed | K3 · max | ~/Desktop/proj | main | 5h 5% · 3h41m · 7d 52% �
 | 部分 | 显示 | 说明 |
 |---|---|---|
 | 权限模式 | `Always Ask`、`Ask When Needed` 或 `Never Ask`，在计划、swarm、tower 模式下另加 `plan`、`swarm`、`tower` | 即 Kimi Code 终端界面对这三种模式的称呼（中文界面中为“始终询问”“必要时询问”“完全自动”），依次显示为绿、黄、红：不经询问就执行的操作越多，颜色越醒目。swarm 与 tower 模式（`/swarm`、`/tower`）取自会话日志，切换后约一秒显示。 |
-| 模型 | 模型名与思考强度 | 思考强度取自会话日志（即实际生效的那一个）；会话日志中还没有时，取自 `config.toml`。 |
+| 模型 | 模型名与思考强度 | 思考强度取自会话日志，即实际生效的那一个。会话的第一条消息发出之前还没有日志，此时显示 `config.toml` 中保存的默认值；如果实际强度可能与它不同，会加上问号，例如 `high?`：选的强度高于模型的默认强度时（例如 `max`），Kimi Code（2.10）只会把默认强度存入配置，也不会把当前强度传给状态栏命令。 |
 | 目录 | 工作目录 | 用户目录显示为 `~`；较长的路径只保留最后三级。 |
 | Git | 当前分支 | 不在 git 仓库中时不显示。 |
 | 额度 | Kimi Code 套餐的 5 小时与 7 天用量：5 小时窗口距重置还剩多久，以及 7 天窗口在星期几、几点重置；套餐有月度额度时，再显示本月用量（`mo`） | 与 Kimi Code 的 `/usage` 数字一致。低于 60% 为绿色，低于 85% 为黄色，更高为红色。每 5 分钟在后台刷新一次（窗口重置后也会立即刷新），上次成功刷新已超过 15 分钟时变灰。未使用 Kimi Code 套餐时不显示。 |
 | 会话 | 会话开始至今的时间、增加和删除的行数 | 统计执行成功的 Edit 和 Write 工具调用（包括子代理），按逐行比较的差异计数。 |
-| 提示缓存 | 两轮对话之间，距服务器丢弃本会话的提示缓存还剩几分钟 | 每次调用模型之后，Kimi Code 的服务器会把对话缓存一段时间。时长取 Kimi Code 自己的估计（它的“缓存已过期”提示也用这个估计），目前 K3 和 K3.1 Pro 为 30 分钟，Kimi for Coding 为 60 分钟。显示为蓝色，最后 5 分钟变黄，之后显示 `cold`：下一条消息需要把整段对话重新读一遍，更慢，也更耗额度。切换到另一个模型后也立即显示 `cold`，因为新模型没有这段对话的缓存。一轮对话进行中时不显示（每次调用模型都会刷新缓存），除非缓存已经过期；Kimi Code 没有估计的模型也不显示。 |
+| 提示缓存 | 两轮对话之间，距服务器丢弃本会话的提示缓存还剩几分钟 | 每次调用模型之后，Kimi Code 的服务器会把对话缓存一段时间。时长取 Kimi Code 自己的估计（它的“缓存已过期”提示也用这个估计），目前 K3、K3.1 Pro 和 K3.2 Flash 为 30 分钟，Kimi for Coding 为 60 分钟。显示为蓝色，最后 5 分钟变黄，之后显示 `cold`：下一条消息需要把整段对话重新读一遍，更慢，也更耗额度。切换到另一个模型或思考强度后也立即显示 `cold`，因为切换后没有这段对话的缓存。一轮对话进行中时不显示（每次调用模型都会刷新缓存），除非缓存已经过期；Kimi Code 没有估计的模型也不显示。 |
 
 上下文用量不重复显示，因为 Kimi Code 底部的第二行已经显示了。配置了状态栏命令后，Kimi Code 用命令的输出代替自己底部的第一行，所以那一行里的目标、运行中任务和远程环境的标记（Kimi Code 2.3 及以后）不会出现；Kimi Code 不会把它们传给状态栏命令。
 
@@ -34,13 +34,13 @@ Ask When Needed | K3 · max | ~/Desktop/proj | main | 5h 5% · 3h41m · 7d 52% �
 
 **Windows**
 
-- Windows 10 或 11，并已安装 [Kimi Code](https://www.kimi.com/code)。已在 Kimi Code 2.2.0、2.3.1、2.3.2 和 2.9.1 上测试。
+- Windows 10 或 11，并已安装 [Kimi Code](https://www.kimi.com/code)。已在 Kimi Code 2.2.0、2.3.1、2.3.2、2.9.1 和 2.10.2 上测试。
 - [Git for Windows](https://git-scm.com/download/win)（需要其中的 bash 5）：`winget install Git.Git`
 - [jq](https://jqlang.org)，用于额度、思考强度、改动行数和缓存倒计时：`winget install jqlang.jq`。没有 jq 时，这几部分保持为空。
 
 **macOS**
 
-- macOS，并已安装 [Kimi Code](https://www.kimi.com/code)。已在 macOS 27（Apple 芯片）上的 Kimi Code 2.3.2 测试。
+- macOS，并已安装 [Kimi Code](https://www.kimi.com/code)。已在 macOS 27（Apple 芯片）上的 Kimi Code 2.3.2 和 2.10.2 测试。
 - bash 和 curl 是 macOS 自带的。状态栏由 macOS 自带的 bash 3.2 运行（也可以用 Homebrew 的 bash 5，见安装程序的 `--bash`）。
 - [jq](https://jqlang.org)，用于额度、思考强度、改动行数和缓存倒计时。macOS 15 及以后的版本已自带（`/usr/bin/jq`）；更早的版本请运行 `brew install jq`。没有 jq 时，这几部分保持为空。
 
@@ -147,6 +147,15 @@ time (echo '{"model":"K3","permissionMode":"yolo"}' | /bin/bash ~/.kimi-code/sta
 **额度显示 `…`、`?` 或变灰。** `…` 表示第一次获取尚未完成。`?` 或灰色表示获取失败：请确认已用带 Kimi Code 套餐的账号登录 Kimi Code，并已安装 jq。如果令牌是在 Kimi Code 闲置期间过期的，下次 Kimi Code 与服务器通信时会自动刷新。
 
 **没有思考强度或改动行数。** 缺少 jq。安装它（Windows 上运行 `winget install jqlang.jq`，macOS 15 之前的版本运行 `brew install jq`）后重新运行安装程序。
+
+**明明选了 `max`，却显示 `high?`。** 这是保存的默认值，发出第一条消息、会话开始后就会更新（见上表）。想让 Kimi Code 在你选择 `max` 时如实保存，并让新会话以 `max` 开始，请在 Kimi Code 的 `config.toml` 已有的 `[thinking]` 表中设置 `effort = "max"`，并在文件末尾为你用的每个模型各加一个这样的表。之后状态栏会立即显示 `max`：
+
+```toml
+[models."kimi-code/k3.2-flash".overrides]
+default_effort = "max"
+```
+
+用 Alt+S 选择的强度（仅本会话有效）不会保存，所以从第一条消息起才会显示。
 
 **没有缓存倒计时。** 它在会话调用过一次模型之后、两轮对话之间显示，只针对 Kimi Code 套餐的模型，并且需要 jq。一轮对话结束后，可能要过一两秒才出现。
 

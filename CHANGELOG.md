@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2] - 2026-12-22
+
+- Before a session's first message, the thinking effort has a question mark (`high?`) when another one may be in use. Since Kimi Code 2.10, picking an effort above the model's default (`max` for K3.2 Flash) saves only that default (`high`), and the line showed it as a plain `high` until the first message started the session's log. Kimi Code doesn't pass the effort to the command yet (MoonshotAI/kimi-code#2741); once it does, under the name proposed there, the line shows it right away. The README has the `config.toml` lines that make Kimi Code save `max`.
+- `cold` right after a switch of the thinking effort too, not only of the model: by Kimi Code's own note in `/effort`, the switch invalidates the prompt cache. A switch during a turn counts from the next turn on, as in Kimi Code, so `cold` appears when the turn ends.
+- A sub-agent started with another thinking effort (for example through `[secondary_model]`) no longer changes the effort shown for the session.
+- Tested with Kimi Code 2.10.2 on Windows and macOS.
+
 ## [0.3.1] - 2026-12-11
 
 - `swarm` and `tower` after the permission mode in swarm and tower mode (`/swarm`, `/tower`), as Kimi Code's own footer shows them. Kimi Code doesn't pass these modes to the command, so they come from the session's log. Session caches written by 0.3.0 or earlier are rebuilt from the whole log at the first redraw after the update, also in a session sitting idle, so a mode turned on before the update shows too.
