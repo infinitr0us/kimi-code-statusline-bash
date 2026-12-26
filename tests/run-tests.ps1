@@ -63,10 +63,13 @@ function Invoke-Script([string]$File, [string[]]$Arguments) {
     $out = & $Pwsh -NoProfile -ExecutionPolicy Bypass -File $File @Arguments 2>&1 | Out-String
     [pscustomobject]@{ Code = $LASTEXITCODE; Output = $out }
 }
-function Invoke-Command64([string]$Command) {   # a -Command run without quoting trouble
+# A -Command run, for the web installs. Not -EncodedCommand: security software may block a
+# PowerShell that starts another one that way (seen with Huorong). Use no double quotes in
+# $Command: Windows PowerShell 5.1 would lose them on the way.
+function Invoke-InlineCommand([string]$Command) {
     $ErrorActionPreference = 'Continue'
-    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Command))
-    $out = & $Pwsh -NoProfile -ExecutionPolicy Bypass -EncodedCommand $enc 2>&1 | Out-String
+    if ($Command.Contains('"')) { throw "Invoke-InlineCommand: a double quote in $Command" }
+    $out = & $Pwsh -NoProfile -ExecutionPolicy Bypass -Command $Command 2>&1 | Out-String
     [pscustomobject]@{ Code = $LASTEXITCODE; Output = $out }
 }
 
@@ -741,12 +744,12 @@ try {
     Write-Text "$wrap\statusline.sh" "#!/bin/sh`n# kimi-code-statusline-bash decoy`necho decoy`n"
     Write-Text "$wrap\setup.ps1" ("# runs kimi-code-statusline-bash's installer`n[IO.File]::ReadAllText('" + $install + "') | Invoke-Expression`n")
     $W = New-KimiHome 'kimiW' -Tui ''
-    $r = Invoke-Command64 "`$env:KIMI_CODE_HOME = '$W'; try { & '$wrap\setup.ps1' } catch { `"caught: `$_`" }"
+    $r = Invoke-InlineCommand "`$env:KIMI_CODE_HOME = '$W'; try { & '$wrap\setup.ps1' } catch { 'caught: ' + `$_ }"
     Check "iex from a wrapper script ignores the wrapper's neighbor" ($r.Output -match 'Downloading https://github\.com/' -and (Read-Text "$W\statusline-bash\statusline.sh") -notmatch 'decoy') $r.Output
     if ($Python) {
         $C = New-KimiHome 'kimiC' -Tui $KimiDefaultTui
         $installer = Join-Path $Repo 'install.ps1'
-        $r = Invoke-Command64 "`$ErrorActionPreference = 'Continue'; & ([scriptblock]::Create([IO.File]::ReadAllText('$installer'))) -KimiHome '$C' -Source 'http://127.0.0.1:$Port/download/statusline.sh'; `"EAP=`$ErrorActionPreference`""
+        $r = Invoke-InlineCommand "`$ErrorActionPreference = 'Continue'; & ([scriptblock]::Create([IO.File]::ReadAllText('$installer'))) -KimiHome '$C' -Source 'http://127.0.0.1:$Port/download/statusline.sh'; 'EAP=' + `$ErrorActionPreference"
         $installed = Read-Text (Join-Path $C 'statusline-bash\statusline.sh')
         Check 'installs a downloaded statusline.sh' ($r.Code -eq 0 -and $installed -eq (Read-Text (Join-Path $Repo 'statusline.sh')) -and $r.Output -match 'Downloading') $r.Output
         Check "leaves the caller's settings alone" ($r.Output -match 'EAP=Continue') $r.Output
@@ -754,7 +757,7 @@ try {
         Check '... and it renders' ($o.Code -eq 0 -and $o.Text.StartsWith('Ask When Needed | ')) $o.Text
     } else { Skip 'web install' 'no Python for the mock server' }
     $missing = Join-Path $Root 'does-not-exist'
-    $r = Invoke-Command64 "`$env:KIMI_CODE_HOME = '$missing'; try { [IO.File]::ReadAllText('$(Join-Path $Repo 'install.ps1')') | Invoke-Expression } catch { `"caught: `$_`" }; `"EAP=`$ErrorActionPreference`""
+    $r = Invoke-InlineCommand "`$env:KIMI_CODE_HOME = '$missing'; try { [IO.File]::ReadAllText('$(Join-Path $Repo 'install.ps1')') | Invoke-Expression } catch { 'caught: ' + `$_ }; 'EAP=' + `$ErrorActionPreference"
     Check 'via iex, a failure is an error, not a closed window' ($r.Output -match 'caught: .*does not exist' -and $r.Output -match 'EAP=Continue') $r.Output
 
     # ------------------------------------------------------------------ timing ---
