@@ -9,7 +9,7 @@ A Claude Code style status line for [Kimi Code](https://www.kimi.com/code) on Wi
 Inside a git repository and once a session has started, the branch, the session's time and changed lines, and the cache countdown join in:
 
 ```text
-Ask When Needed | K3 · max | ~/Desktop/proj | main | 5h 5% · 3h41m · 7d 52% · Sat 23:34 | 1h23m +120/-45 | 24m
+Ask When Needed | K3 · max | ~/Desktop/proj | main | 5h 5% · 3h41m · mo 12% · Jan 19 22:35 | 1h23m +120/-45 | 24m
 ```
 
 It is one bash script, the same on both systems: on Windows it runs on the bash that comes with Git for Windows, on macOS on the bash that comes with macOS. There is nothing to compile, and you can read and change all of it.
@@ -24,7 +24,7 @@ It is one bash script, the same on both systems: on Windows it runs on the bash 
 | Model | model and thinking effort | The effort comes from the session's log: the one really in use. Before a session's first message there is no log, so the line shows the default saved in `config.toml`, with a question mark when another effort may be in use, like `high?`: Kimi Code (2.10) saves a pick above the model's default effort, such as `max`, as that default, and doesn't pass the effort to the command. |
 | Folder | working folder | `~` stands for your user folder; long paths keep their last three folders. |
 | Git | current branch | Hidden outside a git repository. |
-| Quota | 5-hour and 7-day use of your Kimi Code plan: the time left until the 5-hour window resets, and the day and time the week resets; then the month's use (`mo`), if your plan has a monthly limit | The same numbers as Kimi Code's `/usage`. Green below 60%, yellow below 85%, red above. Refreshed every 5 minutes in the background (and right after a window resets) and greyed out when the last refresh is over 15 minutes old. Hidden if you use Kimi Code without a Kimi Code plan. |
+| Quota | 5-hour and monthly (`mo`) use of your Kimi Code plan: the time left until the 5-hour window resets, and the date and time the month resets. If your plan has a weekly limit, it comes between the two (`7d 52% · Sat 23:34`) | The same numbers as Kimi Code's `/usage`. Green below 60%, yellow below 85%, red above. Refreshed every 5 minutes in the background (and right after a window resets) and greyed out when the last refresh is over 15 minutes old. Hidden if you use Kimi Code without a Kimi Code plan. |
 | Session | time since the session started, lines added and removed | Counts the Edit and Write tool calls that succeeded, sub-agents included, as a line diff. |
 | Prompt cache | between turns, the minutes until the server drops the session's prompt cache | After each model call, Kimi Code's server keeps the conversation cached for a while: by Kimi Code's own estimate, which it also uses for its "cache expired" prompt, currently 30 minutes for K3, K3.1 Pro and K3.2 Flash and 60 for Kimi for Coding. Blue, yellow in the last 5 minutes, then `cold`: the next message has the whole conversation read again, which is slower and costs more of your quota. Also `cold` right after you switch to another model or thinking effort: the cache doesn't carry over. Hidden while a turn runs (every model call refreshes the cache) unless the cache has expired anyway, and for models Kimi Code has no estimate for. |
 
@@ -34,7 +34,7 @@ Context use is left out because Kimi Code's second footer line already shows it.
 
 **Windows**
 
-- Windows 10 or 11 with [Kimi Code](https://www.kimi.com/code). Tested with Kimi Code 2.2.0, 2.3.1, 2.3.2, 2.9.1 and 2.10.2.
+- Windows 10 or 11 with [Kimi Code](https://www.kimi.com/code). Tested with Kimi Code 2.2.0, 2.3.1, 2.3.2, 2.9.1, 2.10.2 and 2.12.0.
 - [Git for Windows](https://git-scm.com/download/win), for its bash 5: `winget install Git.Git`
 - [jq](https://jqlang.org), for the quota, thinking effort, changed lines and cache countdown: `winget install jqlang.jq`. Without it, those parts stay empty.
 

@@ -22,6 +22,7 @@ ESC=$'\e'
 G_MODEL=$'\xf3\xb0\x9a\xa9' G_DIR=$'\xf3\xb0\x89\x8b' G_GIT=$'\xf3\xb0\x8a\xa2' G_QUOTA=$'\xf3\xb0\xaa\x9e'
 G_SESSION=$'\xf3\xb1\xa6\xbb' G_CACHE=$'\xef\x87\x80' DOT=$'\xc2\xb7' ELLIPSIS=$'\xe2\x80\xa6'
 DAYS=(Sun Mon Tue Wed Thu Fri Sat)
+MONTHS=(- Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
 PASSED=0 FAILED=0
 TIMES=()
 TEST_BASH=${KSL_TEST_BASH:-/bin/bash}
@@ -402,7 +403,7 @@ wait_until file_has "$state" $'^(16\t10|18\t11)\t' >/dev/null   # (18/11: sub1 c
 echo quota
 quota="$A/cache/statusline/quota"
 render "$A"
-wait_until file_has "$quota" $'\t92\tq\t5\t[0-9]+\t52\t[0-9]+\t-\n'; check 'quota fetched in the background' $? "$(cat "$quota")"
+wait_until file_has "$quota" $'\t92\tq\t5\t[0-9]+\t52\t[0-9]+\t-\t-\n'; check 'quota fetched in the background' $? "$(cat "$quota")"
 render "$A"
 IFS=$'\t' read -r -a f < "$quota"
 now=$(date +%s)
@@ -426,7 +427,7 @@ wait_until file_has "$quota" $'\tq\t5\t'; check '... and refetched right away' $
 # the week only: no 5-hour numbers, and the week's not shifted into their place
 new_home 'weekly only' base="http://127.0.0.1:$PORT/weekly/coding/v1" tui=; Wk=$REPLY
 run_script "$REPO/install.sh" --kimi-home "$Wk" "${INSTALL_ARGS[@]}"
-wait_until file_has "$Wk/cache/statusline/quota" $'\tq\t-\t-\t52\t[0-9]+\t-\n'; check 'a report with the week only' $? "$(cat "$Wk/cache/statusline/quota")"
+wait_until file_has "$Wk/cache/statusline/quota" $'\tq\t-\t-\t52\t[0-9]+\t-\t-\n'; check 'a report with the week only' $? "$(cat "$Wk/cache/statusline/quota")"
 render "$Wk"
 re="$G_QUOTA 7d 52% $DOT [A-Z][a-z]{2} [0-9]{2}:[0-9]{2}"
 [[ $TEXT =~ $re && $TEXT != *5h* ]]; check '... shows the week only' $? "$TEXT"
@@ -439,14 +440,33 @@ IFS=$'\t' read -r -a f < "$Sn/cache/statusline/quota"
 # the report's older fields only (limits, usage), as the server sent it before
 new_home 'older report' base="http://127.0.0.1:$PORT/legacy/coding/v1" tui=; Lg=$REPLY
 run_script "$REPO/install.sh" --kimi-home "$Lg" "${INSTALL_ARGS[@]}"
-wait_until file_has "$Lg/cache/statusline/quota" $'\tq\t5\t[0-9]+\t52\t[0-9]+\t-\n'; check 'a report with only the older fields' $? "$(cat "$Lg/cache/statusline/quota")"
+wait_until file_has "$Lg/cache/statusline/quota" $'\tq\t5\t[0-9]+\t52\t[0-9]+\t-\t-\n'; check 'a report with only the older fields' $? "$(cat "$Lg/cache/statusline/quota")"
 # "usages" only, as Kimi Code's /usage reads it, with a monthly limit
 new_home 'usages only' base="http://127.0.0.1:$PORT/usages/coding/v1" tui=; Us=$REPLY
 run_script "$REPO/install.sh" --kimi-home "$Us" "${INSTALL_ARGS[@]}"
-wait_until file_has "$Us/cache/statusline/quota" $'\tq\t5\t[0-9]+\t52\t[0-9]+\t12\n'; check 'a report with only "usages", a monthly limit too' $? "$(cat "$Us/cache/statusline/quota")"
+wait_until file_has "$Us/cache/statusline/quota" $'\tq\t5\t[0-9]+\t52\t[0-9]+\t12\t[0-9]+\n'; check 'a report with only "usages", a monthly limit too' $? "$(cat "$Us/cache/statusline/quota")"
 render "$Us"
-re="$G_QUOTA 5h 5% $DOT [^ ]+ $DOT 7d 52% $DOT [A-Z][a-z]{2} [0-9]{2}:[0-9]{2} $DOT mo 12%"
+re="$G_QUOTA 5h 5% $DOT [^ ]+ $DOT 7d 52% $DOT [A-Z][a-z]{2} [0-9]{2}:[0-9]{2} $DOT mo 12% $DOT [A-Z][a-z]{2} [1-9][0-9]? [0-9]{2}:[0-9]{2}"
 [[ $TEXT =~ $re ]]; check '... shows the month after the week' $? "$TEXT"
+# no weekly limit (December 2026): the older field for the week, still sent, isn't shown
+new_home 'no week' base="http://127.0.0.1:$PORT/monthly/coding/v1" tui=; Mo=$REPLY
+run_script "$REPO/install.sh" --kimi-home "$Mo" "${INSTALL_ARGS[@]}"
+mquota="$Mo/cache/statusline/quota"
+wait_until file_has "$mquota" $'\t92\tq\t5\t[0-9]+\t-\t-\t12\t[0-9]+\n'; check 'a report without a weekly limit: no week, whatever the older fields say' $? "$(cat "$mquota")"
+render "$Mo"
+IFS=$'\t' read -r -a f < "$mquota"
+read -r mon day hm <<< "$(date -r "${f[9]}" '+%m %d %H:%M')"
+want="$DOT mo 12% $DOT ${MONTHS[10#$mon]} $((10#$day)) $hm"
+re="$G_QUOTA 5h 5% $DOT [^ ]+ $DOT mo"
+[[ $TEXT =~ $re && $TEXT == *"$want"* && $TEXT != *7d* ]]; check "... shows the month's reset in local time" $? "$TEXT / want $want"
+# a date with one-digit parts (noon UTC on March 5), and the cache as 0.3.2 wrote it
+now=$(date +%s)
+write_text "$mquota" "$(( now + 300 ))"$'\t'"$now"$'\t92\tq\t5\t-\t-\t-\t12\t1804248000\n'
+render "$Mo"
+[[ $TEXT == *"$G_QUOTA 5h 5% $DOT mo 12% $DOT Mar $((10#$(date -r 1804248000 +%d))) "* ]]; check '... and no zero before a one-digit day' $? "$TEXT"
+write_text "$mquota" "$(( now + 300 ))"$'\t'"$now"$'\t92\tq\t5\t-\t52\t-\t12\n'
+render "$Mo"
+[[ $TEXT == *"$G_QUOTA 5h 5% $DOT 7d 52% $DOT mo 12% |"* || $TEXT == *"$G_QUOTA 5h 5% $DOT 7d 52% $DOT mo 12%" ]]; check 'quota cache written by 0.3.2: read as it is' $? "$TEXT"
 # an expired token (its expiry with a fraction, as Kimi Code writes it): not sent
 new_home 'expired token' base="http://127.0.0.1:$PORT/coding/v1" tui=; Ex=$REPLY
 write_text "$Ex/credentials/kimi-code.json" '{"access_token":"test-token","refresh_token":"x","expires_at":'$(( $(date +%s) - 60 ))'.8}'

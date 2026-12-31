@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.3] - 2026-12-31
+
+- No more weekly quota where the plan has none. Kimi dropped the weekly limit in December 2026, for older plans too, but its server still sends the old field for it, always unused, and the line showed that as `7d 0%`. A window now counts only if it is in the part of the usage report that Kimi Code's own `/usage` reads. A plan that does have a weekly limit still shows it.
+- The monthly limit shows when it resets, as the week did: `mo 12% · Jan 19 22:35`, in local time. The quota is refetched right after that reset, too.
+- Tested with Kimi Code 2.12.0 on Windows.
+
 ## [0.3.2] - 2026-12-22
 
 - Before a session's first message, the thinking effort has a question mark (`high?`) when another one may be in use. Since Kimi Code 2.10, picking an effort above the model's default (`max` for K3.2 Flash) saves only that default (`high`), and the line showed it as a plain `high` until the first message started the session's log. Kimi Code doesn't pass the effort to the command yet (MoonshotAI/kimi-code#2741); once it does, under the name proposed there, the line shows it right away. The README has the `config.toml` lines that make Kimi Code save `max`.

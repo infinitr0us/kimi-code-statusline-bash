@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # kimi-code-statusline-bash: a Claude Code style status line for Kimi Code on Windows and macOS.
 # https://github.com/infinitr0us/kimi-code-statusline-bash (MIT license)
-#    Ask When Needed | 󰚩 K3 · max | 󰉋 ~/Desktop | 󰊢 main | 󰪞 5h 5% · 3h41m · 7d 1% · Mon 07:00 | 󱦻 1h23m +120/-45 |  24m
+#    Ask When Needed | 󰚩 K3 · max | 󰉋 ~/Desktop | 󰊢 main | 󰪞 5h 5% · 3h41m · mo 12% · Jan 19 22:35 | 󱦻 1h23m +120/-45 |  24m
 # (no context segment: the TUI's second footer line already shows context usage)
 #
-# How Kimi Code (2.1.1 to 2.10.2) runs it: with a JSON snapshot on stdin; only the first
+# How Kimi Code (2.1.1 to 2.12.0) runs it: with a JSON snapshot on stdin; only the first
 # stdout line is used. On Windows through `cmd.exe /d /s /c <command>` (2.10: with the
 # command in quotes, which /s takes off again): install.ps1 points
 # <command> at statusline.cmd, which starts Git Bash on this file. On macOS through
@@ -86,8 +86,9 @@ now
 
 CACHE_DIR="$KHOME/cache/statusline"
 # quota: "<next fetch epoch>\t<last good epoch>\t<color>\t<kind>[\t<5h %>\t<5h reset epoch>\t<7d %>
-# \t<7d reset epoch>\t<month %>]"; kind "q" = numbers follow ("-" for a missing one: `read`
-# would merge an empty field away), "-" = no Kimi Code plan, "?" = no good fetch yet
+# \t<7d reset epoch>\t<month %>\t<month reset epoch>]"; kind "q" = numbers follow ("-" for a
+# missing one: `read` would merge an empty field away; up to 0.3.2 without the last one),
+# "-" = no Kimi Code plan, "?" = no good fetch yet
 QUOTA_CACHE="$CACHE_DIR/quota"
 QUOTA_TTL=300      # seconds between quota refetches
 QUOTA_RETRY=60     # retry delay after a failed refetch
@@ -100,7 +101,8 @@ LOCK_STALE=120     # a worker lock older than this is abandoned
 
 esc=$'\e'
 RST="${esc}[0m"
-WEEKDAYS=(Sun Mon Tue Wed Thu Fri Sat)   # not %a, which follows the locale
+WEEKDAYS=(Sun Mon Tue Wed Thu Fri Sat)   # not %a and %b, which follow the locale
+MONTHS=(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
 # What a value from a cache file or log must look like before it is used: a number without
 # leading zeros (bash arithmetic would read 010 as octal, and evaluates anything else), and
 # a model id or alias ("-" = none: an empty field would vanish in `IFS=$'\t' read`).
@@ -163,7 +165,7 @@ if [[ ${1:-} == --refresh ]]; then
   ok=0 col= data=
   [[ -f $QUOTA_CACHE ]] && IFS=$'\t' read -r _ ok col data < "$QUOTA_CACHE"
   [[ $ok =~ $NUM_RE ]] || ok=0
-  data_re=$'^(q(\t[0-9-]{1,15}){5}|-)$'
+  data_re=$'^(q(\t[0-9-]{1,15}){5,6}|-)$'
   [[ $data =~ $data_re ]] || data='?'   # (an older version's text, too)
   save_quota() { # $1 = epoch of the next fetch
     printf '%s\t%s\t%s\t%s\n' "$1" "$ok" "${col:-90}" "$data" > "$QUOTA_CACHE.tmp" &&
@@ -244,17 +246,20 @@ if [[ ${1:-} == --refresh ]]; then
   [[ -z $resp ]] && fail
 
   # The windows as Kimi Code's own /usage reads them: "usages", a used_ratio per window
-  # (limit_5h, limit_7d, limit_month_total). The older "limits" (5 hours) and "usage" (the
-  # week), still sent next to it, only if a window is missing there.
+  # (limit_5h, limit_7d, limit_month_total). A window missing there is one the plan doesn't
+  # have: Kimi dropped the weekly limit in December 2026, but the older "usage" (the week)
+  # is still sent, as an unused one. So that and the older "limits" (5 hours) count only in
+  # a report without "usages".
   # "-" for a missing value: `read` would merge an empty field away and shift the rest
   IFS=$'\t' read -r p5 r5 p7 r7 pm rm < <("$JQ" -r '
     def num(x): (x | if type=="string" then tonumber else . end) // 0;
     def pct(u;l): if num(l)>0 then ((num(u)*100/num(l))|round|tostring) else "-" end;
     def ratio(e): e.used_ratio | if type=="string" then tonumber? else . end | numbers | .*100 | round | tostring;
-    ((.limits // []) | map(select(.window and .window.duration==300 and .window.timeUnit=="TIME_UNIT_MINUTE")) | .[0] // {}) as $w
+    (.usages // {}) as $u2
+    | (if ($u2|length)>0 then {} else . end) as $old
+    | (($old.limits // []) | map(select(.window and .window.duration==300 and .window.timeUnit=="TIME_UNIT_MINUTE")) | .[0] // {}) as $w
     | ($w.detail // {}) as $wd
-    | (.usage // {}) as $wk
-    | (.usages // {}) as $u2
+    | ($old.usage // {}) as $wk
     | ($u2.limit_5h // {}) as $n5
     | ($u2.limit_7d // {}) as $n7
     | ($u2.limit_month_total // $u2.month_total // $u2.monthTotal // {}) as $mo
@@ -276,6 +281,7 @@ if [[ ${1:-} == --refresh ]]; then
   }
   reset_epoch "$r5"; r5=$REPLY
   reset_epoch "$r7"; r7=$REPLY
+  reset_epoch "$rm"; rm=$REPLY
 
   maxp=0
   for p in "$p5" "$p7" "$pm"; do [[ $p =~ ^[0-9]+$ ]] && (( p > maxp )) && maxp=$p; done
@@ -284,7 +290,7 @@ if [[ ${1:-} == --refresh ]]; then
   else col=92; fi
 
   data=q
-  for v in "$p5" "$r5" "$p7" "$r7" "$pm"; do
+  for v in "$p5" "$r5" "$p7" "$r7" "$pm" "$rm"; do
     [[ $v =~ $NUM_RE ]] || v=-
     data+=$'\t'$v
   done
@@ -293,7 +299,7 @@ if [[ ${1:-} == --refresh ]]; then
   # fetch again just after a window resets, so its percentage doesn't linger (a reset that
   # has passed already is the server's lag: the usual interval then)
   next=$(( NOW + QUOTA_TTL ))
-  for r in "$r5" "$r7"; do
+  for r in "$r5" "$r7" "$rm"; do
     [[ $r =~ $NUM_RE ]] && (( r + 5 > NOW && r + 5 < next )) && next=$(( r + 5 ))
   done
   save_quota "$next"
@@ -706,9 +712,10 @@ fi
 [[ -n $git_branch ]] && parts+=("${esc}[1;94m󰊢 ${git_branch}${RST}")
 
 # quota (from cache; refetched by a detached worker when due), like ccline 2 in Claude
-# Code: the 5-hour window with the time left, the week with its reset day and time
-qnext=0 qok=0 qcol="" qkind="" p5="" r5="" p7="" r7="" pm=""
-[[ -f $QUOTA_CACHE ]] && IFS=$'\t' read -r qnext qok qcol qkind p5 r5 p7 r7 pm < "$QUOTA_CACHE"
+# Code: the 5-hour window with the time left, the week with its reset day and time (if the
+# plan still has a weekly limit), the month with its reset date and time
+qnext=0 qok=0 qcol="" qkind="" p5="" r5="" p7="" r7="" pm="" rm=""
+[[ -f $QUOTA_CACHE ]] && IFS=$'\t' read -r qnext qok qcol qkind p5 r5 p7 r7 pm rm < "$QUOTA_CACHE"
 [[ $qnext =~ $NUM_RE ]] || qnext=0
 [[ $qok =~ $NUM_RE ]] || qok=0
 [[ $qcol =~ ^[0-9]{1,3}$ ]] || qcol=90
@@ -731,7 +738,14 @@ if [[ $qkind == q ]]; then
       [[ $t =~ ^[0-6]\  ]] && qtext+=" · ${WEEKDAYS[${t%% *}]} ${t#* }"
     fi
   fi
-  [[ $pm =~ ^[0-9]{1,4}$ ]] && qtext+="${qtext:+ · }mo ${pm}%"
+  if [[ $pm =~ ^[0-9]{1,4}$ ]]; then
+    qtext+="${qtext:+ · }mo ${pm}%"
+    if [[ $rm =~ $NUM_RE ]]; then
+      local_time "$rm" '%m %d %H:%M'
+      [[ $REPLY =~ ^([01][0-9])\ ([0-3][0-9])\ (.*)$ ]] &&
+        qtext+=" · ${MONTHS[10#${BASH_REMATCH[1]} - 1]} $((10#${BASH_REMATCH[2]})) ${BASH_REMATCH[3]}"
+    fi
+  fi
   (( NOW - qok > QUOTA_STALE )) && qcol=90   # last good fetch is old: grey it out
   [[ -n $qtext ]] && parts+=("${esc}[${qcol}m󰪞 ${qtext}${RST}")
 elif [[ $qkind == '?' ]]; then

@@ -27,6 +27,7 @@ $G = @{   # the Nerd Font icons statusline.sh prints (this file stays ASCII)
     dot = [string][char]0xB7; ellipsis = [string][char]0x2026
 }
 $Days = 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'
+$Months = '-', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
 $script:Passed = 0
 $script:Failed = 0
 $script:Times = New-Object System.Collections.Generic.List[double]
@@ -337,7 +338,7 @@ try {
     $quota = Join-Path $A 'cache\statusline\quota'
     if ($Python) {
         Invoke-Render $A | Out-Null
-        $ok = Wait-Until { (Read-Text $quota) -match "`t92`tq`t5`t\d+`t52`t\d+`t-`n" }
+        $ok = Wait-Until { (Read-Text $quota) -match "`t92`tq`t5`t\d+`t52`t\d+`t-`t-`n" }
         Check 'quota fetched in the background' $ok (Read-Text $quota)
         $o = Invoke-Render $A
         $f = (Read-Text $quota).Split("`t")
@@ -359,7 +360,7 @@ try {
         # the week only: no 5-hour numbers, and the week's not shifted into their place
         $Wk = New-KimiHome 'weekly only' -BaseUrl "http://127.0.0.1:$Port/weekly/coding/v1" -Tui ''
         Invoke-Script (Join-Path $Repo 'install.ps1') @('-KimiHome', $Wk) | Out-Null
-        Check 'a report with the week only' (Wait-Until { (Read-Text "$Wk\cache\statusline\quota") -match "`tq`t-`t-`t52`t\d+`t-`n" }) (Read-Text "$Wk\cache\statusline\quota")
+        Check 'a report with the week only' (Wait-Until { (Read-Text "$Wk\cache\statusline\quota") -match "`tq`t-`t-`t52`t\d+`t-`t-`n" }) (Read-Text "$Wk\cache\statusline\quota")
         $o = Invoke-Render $Wk
         Check '... shows the week only' ($o.Text -match ([regex]::Escape("$($G.quota) 7d 52% $($G.dot) ") + '[A-Z][a-z]{2} \d\d:\d\d') -and -not $o.Text.Contains('5h')) $o.Text
         # a 5-hour window that resets this very second: fetched again 5 s later
@@ -371,13 +372,30 @@ try {
         # the report's older fields only (limits, usage), as the server sent it before
         $Lg = New-KimiHome 'older report' -BaseUrl "http://127.0.0.1:$Port/legacy/coding/v1" -Tui ''
         Invoke-Script (Join-Path $Repo 'install.ps1') @('-KimiHome', $Lg) | Out-Null
-        Check 'a report with only the older fields' (Wait-Until { (Read-Text "$Lg\cache\statusline\quota") -match "`tq`t5`t\d+`t52`t\d+`t-`n" }) (Read-Text "$Lg\cache\statusline\quota")
+        Check 'a report with only the older fields' (Wait-Until { (Read-Text "$Lg\cache\statusline\quota") -match "`tq`t5`t\d+`t52`t\d+`t-`t-`n" }) (Read-Text "$Lg\cache\statusline\quota")
         # "usages" only, as Kimi Code's /usage reads it, with a monthly limit
         $Us = New-KimiHome 'usages only' -BaseUrl "http://127.0.0.1:$Port/usages/coding/v1" -Tui ''
         Invoke-Script (Join-Path $Repo 'install.ps1') @('-KimiHome', $Us) | Out-Null
-        Check 'a report with only "usages", a monthly limit too' (Wait-Until { (Read-Text "$Us\cache\statusline\quota") -match "`tq`t5`t\d+`t52`t\d+`t12`n" }) (Read-Text "$Us\cache\statusline\quota")
+        Check 'a report with only "usages", a monthly limit too' (Wait-Until { (Read-Text "$Us\cache\statusline\quota") -match "`tq`t5`t\d+`t52`t\d+`t12`t\d+`n" }) (Read-Text "$Us\cache\statusline\quota")
         $o = Invoke-Render $Us
-        Check '... shows the month after the week' ($o.Text -match ([regex]::Escape("$($G.quota) 5h 5% $($G.dot) ") + '\S+' + [regex]::Escape(" $($G.dot) 7d 52% $($G.dot) ") + '[A-Z][a-z]{2} \d\d:\d\d' + [regex]::Escape(" $($G.dot) mo 12%"))) $o.Text
+        Check '... shows the month after the week' ($o.Text -match ([regex]::Escape("$($G.quota) 5h 5% $($G.dot) ") + '\S+' + [regex]::Escape(" $($G.dot) 7d 52% $($G.dot) ") + '[A-Z][a-z]{2} \d\d:\d\d' + [regex]::Escape(" $($G.dot) mo 12% $($G.dot) ") + '[A-Z][a-z]{2} [1-9]\d? \d\d:\d\d')) $o.Text
+        # no weekly limit (December 2026): the older field for the week, still sent, isn't shown
+        $Mo = New-KimiHome 'no week' -BaseUrl "http://127.0.0.1:$Port/monthly/coding/v1" -Tui ''
+        Invoke-Script (Join-Path $Repo 'install.ps1') @('-KimiHome', $Mo) | Out-Null
+        $mquota = "$Mo\cache\statusline\quota"
+        Check 'a report without a weekly limit: no week, whatever the older fields say' (Wait-Until { (Read-Text $mquota) -match "`t92`tq`t5`t\d+`t-`t-`t12`t\d+`n" }) (Read-Text $mquota)
+        $o = Invoke-Render $Mo
+        $reset = [DateTimeOffset]::FromUnixTimeSeconds([long](Read-Text $mquota).Trim().Split("`t")[9]).ToLocalTime()
+        $want = "$($G.dot) mo 12% $($G.dot) $($Months[$reset.Month]) $($reset.Day) $($reset.ToString('HH:mm'))"
+        Check '... shows the month''s reset in local time' ($o.Text -match ([regex]::Escape("$($G.quota) 5h 5% $($G.dot) ") + '\S+' + [regex]::Escape(" $($G.dot) mo")) -and $o.Text.Contains($want) -and -not $o.Text.Contains('7d')) "$($o.Text) / want $want"
+        # a date with one-digit parts (noon UTC on March 5), and the cache as 0.3.2 wrote it
+        $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        Write-Text $mquota "$($now + 300)`t$now`t92`tq`t5`t-`t-`t-`t12`t1804248000`n"
+        $o = Invoke-Render $Mo
+        Check '... and no zero before a one-digit day' ($o.Text.Contains("$($G.quota) 5h 5% $($G.dot) mo 12% $($G.dot) Mar $([DateTimeOffset]::FromUnixTimeSeconds(1804248000).ToLocalTime().Day) ")) $o.Text
+        Write-Text $mquota "$($now + 300)`t$now`t92`tq`t5`t-`t52`t-`t12`n"
+        $o = Invoke-Render $Mo
+        Check 'quota cache written by 0.3.2: read as it is' ($o.Text -match ([regex]::Escape("$($G.quota) 5h 5% $($G.dot) 7d 52% $($G.dot) mo 12%") + '( \||$)')) $o.Text
         # an expired token (its expiry with a fraction, as Kimi Code writes it): not sent
         $Ex = New-KimiHome 'expired token' -BaseUrl $BaseUrl -Tui ''
         Write-Text (Join-Path $Ex 'credentials\kimi-code.json') ('{"access_token":"test-token","refresh_token":"x","expires_at":' + ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 60) + '.8}')

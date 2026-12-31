@@ -7,7 +7,9 @@ GET /coding/v1/usages  -> a usage report (needs "Authorization: Bearer test-toke
                           /weekly/coding/v1/usages: the week only;
                           /now/coding/v1/usages: the 5-hour window resets this second;
                           /legacy/coding/v1/usages: without "usages" (the older fields only);
-                          /usages/coding/v1/usages: "usages" only, with a monthly limit
+                          /usages/coding/v1/usages: "usages" only, with a monthly limit;
+                          /monthly/coding/v1/usages: no weekly limit, but still the older
+                          field for it
 POST /coding/v1/client_configs {"name": ...}
                        -> a client config: the prompt-cache rules (no token needed)
 GET /download/<name>   -> FILEDIR/<name>
@@ -31,9 +33,10 @@ def iso_s(dt):   # as "usages" has it: no fraction
 
 
 def usages(variant):
-    # The real server's shape (2026-12): "usages", a used_ratio per window, which Kimi Code's
-    # own /usage and statusline.sh read, next to the older fields: the 5-hour window in
-    # limits[], the week in usage.
+    # The real server's shape (early 2026-12): "usages", a used_ratio per window, which Kimi
+    # Code's own /usage and statusline.sh read, next to the older fields: the 5-hour window
+    # in limits[], the week in usage. "monthly" is its shape since the weekly limit was
+    # dropped (2026-12-31): no limit_7d, but "usage" still there, as an unused week.
     now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
     five = now + (datetime.timedelta(0) if variant == "now" else datetime.timedelta(hours=2))
     week = now + datetime.timedelta(days=3)
@@ -54,12 +57,17 @@ def usages(variant):
         month = {"used_ratio": 0.12, "reset_time": iso_s(now + datetime.timedelta(days=20))}
         report = {"usages": dict(report["usages"], limit_month_total=month,
                                  limit_month_code={"used_ratio": 0.08})}
+    elif variant == "monthly":
+        month = {"used_ratio": 0.1234, "reset_time": iso_s(now + datetime.timedelta(days=20))}
+        report["usage"] = {"limit": "100", "remaining": "100", "resetTime": iso(week)}
+        report["usages"] = {"limit_5h": report["usages"]["limit_5h"],
+                            "limit_month_total": month, "limit_month_code": month}
     return report
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        for variant in ("", "weekly", "now", "legacy", "usages"):
+        for variant in ("", "weekly", "now", "legacy", "usages", "monthly"):
             if self.path == ("/" + variant if variant else "") + "/coding/v1/usages":
                 if self.headers.get("Authorization") != "Bearer " + TOKEN:
                     return self.reply(401, b'{"error":"unauthorized"}')
